@@ -7,14 +7,22 @@ Server-side paper-trading simulator implementing the conceptual design in
 
 ```bash
 npm install
-npm run seed -- --demo   # cache 20y of prices for 43 stocks + 2 demo investors
-npm start                # http://localhost:3000
-npm test                 # Jasmine specs
+npm run demo:reset       # wipe the local DB, cache 20y of prices for 43 stocks + 2 demo investors
+npm run demo             # http://localhost:3000 with a 15s basket window
+npm start                # normal run (45s basket window)
+npm run refresh          # re-download quotes if the cached ones have gone STALE
+npm test                 # 30 Jasmine specs
 ```
+
+`DEMO.md` is the presentation runbook: one step per use case, expected numbers, timings,
+and what to do if the network or a quote fails.
 
 Environment options: `PORT` (3000), `PRICE_SOURCE` (`yahoo` | `synthetic`),
 `QUOTE_MAX_AGE_DAYS` (5), `BASKET_WINDOW_SEC` (45), `MARKET_BUY_BUFFER` (0.02),
 `DB_FILE` (`data/papertrade.db`).
+
+Stack: Node ≥ 22.5, Express 5, `node:sqlite`, plain ES-module front end, Chart.js 4.4.1
+vendored in `public/vendor/` so the UI works offline. No build step.
 
 ## How the code maps to the eight concepts
 

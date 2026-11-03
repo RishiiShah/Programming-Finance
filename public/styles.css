@@ -85,6 +85,8 @@ h2 { font-size: 15px; margin: 0 0 12px; font-weight: 600; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
 .grid { display: grid; gap: 16px; }
 .grid.two { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+.grid.split { grid-template-columns: minmax(0, 1fr) 360px; }
+@media (max-width: 1180px) { .grid.split { grid-template-columns: 1fr; } }
 .grid.kpis { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-bottom: 16px; }
 .stack { display: flex; flex-direction: column; gap: 16px; }
 .grid > *, .layout > * { min-width: 0; }
@@ -111,6 +113,12 @@ button.danger { border-color: var(--neg); color: var(--neg); background: transpa
 button:disabled { opacity: 0.5; cursor: progress; }
 
 .table-wrap { overflow-x: auto; }
+.table-wrap.tight th, .table-wrap.tight td { padding-left: 7px; padding-right: 7px; }
+@media (max-width: 1400px) {
+  .table-wrap.tight table { font-size: 12px; }
+  .table-wrap.tight th, .table-wrap.tight td { padding-left: 5px; padding-right: 5px; }
+}
+@media (max-width: 1300px) { .col-narrow { display: none; } }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; font-weight: 500; color: var(--ink-3); font-size: 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 td { padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }

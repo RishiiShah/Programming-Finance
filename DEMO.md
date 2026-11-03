@@ -1,0 +1,81 @@
+# Demo runbook
+
+Target: walk UC-1 … UC-8 in about 8 minutes, with every outcome visible both on screen
+and on the server console (Report #1, Section 3).
+
+## Before the demo (5 minutes)
+
+```bash
+npm install
+npm run demo:reset     # wipe data/papertrade.db, re-seed 20y of prices + Demo Alice/Bob
+npm run refresh        # only if the database is more than a few days old (quotes go STALE)
+npm run demo           # http://localhost:3000, basket window shortened to 15s
+```
+
+Keep the terminal that runs `npm run demo` visible: every UC prints its outcome there, and the
+Console page in the browser mirrors the same feed.
+
+Offline fallback (no internet in the room):
+
+```bash
+PRICE_SOURCE=synthetic npm run demo   # synthetic bars are always labelled "synthetic"
+```
+
+Checklist right before you start:
+
+- [ ] `npm test` → 30 specs, 0 failures
+- [ ] `curl -s localhost:3000/api/investors` returns Demo Alice and Demo Bob
+- [ ] Dashboard shows 5 KPI cards and an allocation chart (Chart.js is vendored, no CDN)
+- [ ] Browser zoom at 100 %, window at least 1280 px wide
+
+## Script
+
+| # | Screen | Do this | Say / point at |
+|---|---|---|---|
+| 1 | Setup (UC-1/2) | Register `Demo Carol`, risk MEDIUM. Create portfolio `Carol 1y`, $100,000, 1 year. | Investor owns portfolios; horizon is a Portfolio field; cash and availability print to the console. |
+| 2 | Dashboard (UC-8) | Pick `Carol 1y`. | Equity = cash + Σ shares × latest valid quote. Reserved cash is money committed to open buys. Console prints cash / market value / return. |
+| 3 | Suggestions (UC-3) | *Generate suggestions* (20). | 43-stock universe ranked by the best strategy's risk-adjusted backtest over every horizon-length window, then a sector cap of 2 keeps it diversified. 20 picks across 11 sectors. |
+| 4 | Strategy advisor (UC-4) | Ticker `AAPL`, horizon 2, risk LOW → *Analyze*. Then switch **Bars** to WEEKLY and MONTHLY. | Rules, check schedule, 9 × 2-year windows, median and worst window, drawdown, trades/window. The indicator panel recomputes on weekly/monthly bars resampled from daily OHLCV (the recommendation itself stays a daily-bar backtest). |
+| 5 | Trade (UC-5) | BUY 10 MSFT, MARKET → *Place order*. | Status BASKETED, cash reserved immediately so a second order cannot spend it. Oversized order → REJECTED with `INSUFFICIENT_CASH`. LIMIT far below market → PENDING; *Cancel* releases the reserve. |
+| 6 | Baskets (UC-7) | Switch investor to **Demo Bob**, buy 5 MSFT MARKET. Back to Alice, open Baskets. | Both orders in one basket, same ticker and side, filled at one shared quote at the cutoff. `Run trading cycle now` forces the cutoff. A basket with one investor is processed individually. |
+| 7 | Hedge (UC-6) | Tickers `KO, XOM, NEE, AAPL`, window 1 year → *Optimize*, then execute $10,000. | Long-only min-variance weights (≥ 0, sum 100 %), expected volatility vs equal weight, all legs fill together or none. *Unwind* closes them together. |
+| 8 | Console (LOG) | Scroll the feed. | Every UC above printed its result; this page mirrors the server stdout. |
+
+## Numbers from a reference run
+
+- 43 tickers, ~216,000 cached daily bars (20 years), 30 Jasmine specs.
+- AAPL, 2 years, LOW: Bollinger reversion, check WEEKLY, 9 windows, median +16.0 %,
+  worst window +2.5 %, worst drawdown −25.9 %, 7.3 trades/window.
+- KO / XOM / NEE / AAPL, 1 year: weights 28.9 / 20.3 / 25.9 / 24.9 %,
+  expected volatility 12.91 % vs 12.99 % equal weight.
+- Report #1 example: $100 cash and two $80 limit buys → first PENDING with $80 reserved,
+  second REJECTED. Reproduced by the `orders` specs.
+
+## Timing
+
+| Action | First run | Cached |
+|---|---|---|
+| Suggestions (43 tickers) | ~30–60 s (downloads history) | < 1 s |
+| Strategy analysis | ~1 s | ~0.1 s |
+| Hedge optimize | ~1 s | ~0.1 s |
+| Basket cutoff | 15 s (`npm run demo`) / 45 s (`npm start`) | — |
+
+## If something goes wrong
+
+| Symptom | Fix |
+|---|---|
+| Orders rejected with `STALE` / `NO_DATA` | `npm run refresh`, or `QUOTE_MAX_AGE_DAYS=30 npm run demo` |
+| No internet | `PRICE_SOURCE=synthetic npm run demo` (bars labelled synthetic) |
+| Messed-up state mid-demo | `npm run demo:reset` and restart |
+| Port 3000 busy | `PORT=3001 npm run demo` |
+| Suggestions slow | run once before the demo so the history is cached |
+
+## Known differences from Report #1 (say this if asked)
+
+- **Storage:** SQLite through Node's built-in `node:sqlite` instead of MySQL. Same tables and
+  columns; porting means replacing `src/db.js`. Money is stored as integer cents.
+- **Providers:** Yahoo Finance chart API (no key) for history and quotes. Report #1 left the
+  provider to be confirmed.
+- **News / LLM headline context** (Section 5, optional) is not implemented.
+- **Returns:** split-adjusted prices, no dividends, no transaction costs.
+- **Hedge scope:** long-only minimum variance; no short selling, as decided in the report.

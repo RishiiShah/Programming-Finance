@@ -7,6 +7,9 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
+    "demo": "BASKET_WINDOW_SEC=15 node src/server.js",
+    "demo:reset": "node scripts/reset.js",
+    "refresh": "node scripts/refresh.js",
     "seed": "node scripts/seed.js",
     "test": "jasmine"
   },

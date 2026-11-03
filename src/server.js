@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initDb, q } from './db.js';
-import { AppError, log, normalizeTicker } from './util.js';
+import { AppError, fmtUsd, log, normalizeTicker } from './util.js';
 import { UNIVERSE } from './universe.js';
 import * as investors from './services/investor.js';
 import * as portfolios from './services/portfolio.js';
@@ -30,7 +30,18 @@ export function createApp() {
   // UC-2 / UC-8 Portfolios
   api.get('/investors/:id/portfolios', (req, res) => res.json(portfolios.listPortfolios(Number(req.params.id))));
   api.post('/portfolios', (req, res) => res.status(201).json(portfolios.createPortfolio(req.body)));
-  api.get('/portfolios/:id', (req, res) => res.json(portfolios.getSummary(Number(req.params.id))));
+  api.get('/portfolios/:id', (req, res) => {
+    const s = portfolios.getSummary(Number(req.params.id));
+    // UC-8: report the console result (cash, market value, return) when asked, so the
+    // UI's polling refreshes do not flood the console feed.
+    if (req.query.announce === '1') {
+      log(
+        `UC-8 Portfolio #${s.portfolioId} "${s.name}": cash ${fmtUsd(s.cash)}, market value ${fmtUsd(s.marketValue)}, ` +
+          `equity ${fmtUsd(s.totalEquity)}, return ${(s.totalReturn * 100).toFixed(2)}%`,
+      );
+    }
+    res.json(s);
+  });
 
   // UC-3 Suggestions
   api.get('/portfolios/:id/suggestions', async (req, res) => res.json(await portfolios.suggestStocks(Number(req.params.id), Number(req.query.n || 20))));
@@ -73,7 +84,17 @@ export function createApp() {
 
   // UC-4 Strategy advice
   api.get('/strategy/:ticker', async (req, res) => {
-    res.json(await recommend(req.params.ticker, Number(req.query.horizon || 1), String(req.query.risk || 'MEDIUM').toUpperCase()));
+    const rec = await recommend(req.params.ticker, Number(req.query.horizon || 1), String(req.query.risk || 'MEDIUM').toUpperCase());
+    // UC-4 console result: rules, check schedule, simulated trades, median/worst window, drawdown.
+    if (rec.best) {
+      const s = rec.best.summary;
+      log(
+        `UC-4 ${rec.ticker} ${rec.horizonYears}y (${rec.riskTolerance}): ${rec.best.name} · check ${rec.best.frequency} · ` +
+          `${s.windowCount} window(s) · ${s.avgTrades.toFixed(1)} trades/window · median ${(s.medianReturn * 100).toFixed(1)}% · ` +
+          `worst ${(s.worstReturn * 100).toFixed(1)}% · drawdown ${(s.worstDrawdown * 100).toFixed(1)}% · signal now ${rec.currentSignal}`,
+      );
+    }
+    res.json(rec);
   });
 
   // UC-5 Orders

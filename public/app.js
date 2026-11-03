@@ -10,7 +10,11 @@ const state = {
   charts: [],
   timers: [],
   prefill: null,
+  chartInterval: 'DAILY',
 };
+
+// Daily bars are dense, so show fewer years; weekly/monthly bars need a longer window.
+const chartYears = () => ({ DAILY: 3, WEEKLY: 5, MONTHLY: 10 }[state.chartInterval] ?? 3);
 
 // ---------- helpers ----------
 async function api(path, opts = {}) {
@@ -196,7 +200,7 @@ views.setup = async () => {
 
 views.dashboard = async () => {
   if (needPortfolio()) return;
-  const [s, orders] = await Promise.all([api(`/portfolios/${state.portfolioId}`), api(`/portfolios/${state.portfolioId}/orders`)]);
+  const [s, orders] = await Promise.all([api(`/portfolios/${state.portfolioId}?announce=1`), api(`/portfolios/${state.portfolioId}/orders`)]);
   main.innerHTML = `
     <h1>${esc(s.name)}</h1>
     <p class="lede">${s.horizonYears}-year horizon · started with ${usd(s.initialCash)} · value = cash + Σ shares × latest valid quote.</p>
@@ -207,13 +211,13 @@ views.dashboard = async () => {
       <div class="kpi"><div class="label">Unrealized P&amp;L</div><div class="value ${signCls(s.unrealizedPnl)}">${usd(s.unrealizedPnl)}</div></div>
       <div class="kpi"><div class="label">Realized P&amp;L</div><div class="value ${signCls(s.realizedPnl)}">${usd(s.realizedPnl)}</div></div>
     </div>
-    <div class="grid two">
+    <div class="grid split">
       <section class="card">
         <h2>Holdings</h2>
         ${s.holdings.length ? `<div class="table-wrap"><table>
-          <thead><tr><th>Ticker</th><th>Sector</th><th class="num">Shares</th><th class="num">Avg cost</th><th class="num">Last</th><th class="num">Value</th><th class="num">Unrealized</th><th>Quote</th></tr></thead>
+          <thead><tr><th>Ticker</th><th class="num">Shares</th><th class="num">Avg cost</th><th class="num">Last</th><th class="num">Value</th><th class="num">Unrealized</th><th>Quote</th></tr></thead>
           <tbody>${s.holdings.map((h) => `<tr>
-            <td><strong>${esc(h.ticker)}</strong></td><td class="muted">${esc(h.sector ?? '')}</td>
+            <td><strong>${esc(h.ticker)}</strong><div class="muted" style="font-size:11px;white-space:normal;max-width:120px">${esc(h.sector ?? '')}</div></td>
             <td class="num">${h.shares}${h.reservedShares ? ` <span class="muted">(${h.reservedShares} res.)</span>` : ''}</td>
             <td class="num">${usd(h.avgCost)}</td><td class="num">${usd(h.lastPrice)}</td><td class="num">${usd(h.marketValue)}</td>
             <td class="num ${signCls(h.unrealizedPnl)}">${usd(h.unrealizedPnl)}</td><td>${pill(h.quoteStatus)}</td></tr>`).join('')}
@@ -237,7 +241,7 @@ views.dashboard = async () => {
     chart(canvas, {
       type: 'doughnut',
       data: { labels, datasets: [{ data, backgroundColor: [css('--ink-3'), ...labels.slice(1).map((_, i) => palette[i % palette.length])], borderColor: css('--surface'), borderWidth: 2 }] },
-      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right', labels: { color: css('--ink-2'), boxWidth: 12 } }, tooltip: { callbacks: { label: (c) => `${c.label}: ${usd(c.parsed)}` } } } },
+      options: { responsive: true, maintainAspectRatio: false, animation: false, plugins: { legend: { position: 'right', labels: { color: css('--ink-2'), boxWidth: 12 } }, tooltip: { callbacks: { label: (c) => `${c.label}: ${usd(c.parsed)}` } } } },
     });
   }
 };
@@ -276,13 +280,15 @@ views.suggestions = async () => {
     const n = new FormData(e.target).get('n');
     busy(e.submitter, async () => {
       const r = await api(`/portfolios/${state.portfolioId}/suggestions?n=${n}`);
-      $('#sugOut').innerHTML = `<section class="card"><div class="table-wrap"><table>
-        <thead><tr><th>#</th><th>Ticker</th><th>Company</th><th>Sector</th><th>Best strategy</th><th>Check</th><th class="num">Median return</th><th class="num">Worst window</th><th class="num">Worst DD</th><th class="num">Score</th><th>Signal now</th><th class="num">Last</th><th></th></tr></thead>
+      $('#sugOut').innerHTML = `<section class="card"><div class="table-wrap tight"><table>
+        <thead><tr><th>#</th><th>Stock</th><th>Sector</th><th>Best strategy</th><th>Check</th><th class="num">Median return</th><th class="num">Worst window</th><th class="num">Worst DD</th><th class="num">Score</th><th>Signal now</th><th class="num col-narrow">Last</th><th></th></tr></thead>
         <tbody>${r.suggestions.map((s) => `<tr>
-          <td class="mono">${s.rank}</td><td><strong>${esc(s.ticker)}</strong></td><td>${esc(s.companyName)}</td><td class="muted">${esc(s.sector)}</td>
+          <td class="mono">${s.rank}</td>
+          <td><strong>${esc(s.ticker)}</strong><div class="muted" style="font-size:11px;white-space:normal;max-width:170px">${esc(s.companyName)}</div></td>
+          <td class="muted">${esc(s.sector)}</td>
           <td>${esc(s.strategyName)}</td><td class="mono">${s.frequency}</td>
           <td class="num ${signCls(s.medianReturn)}">${pct(s.medianReturn)}</td><td class="num ${signCls(s.worstReturn)}">${pct(s.worstReturn)}</td>
-          <td class="num neg">${pct(s.worstDrawdown)}</td><td class="num">${num(s.score)}</td><td>${pill(s.currentSignal)}</td><td class="num">${usd(s.lastPrice)}</td>
+          <td class="num neg">${pct(s.worstDrawdown)}</td><td class="num">${num(s.score)}</td><td>${pill(s.currentSignal)}</td><td class="num col-narrow">${usd(s.lastPrice)}</td>
           <td><button class="small ghost" data-advise="${esc(s.ticker)}">Advice</button> <button class="small" data-trade="${esc(s.ticker)}">Trade</button></td>
         </tr>`).join('')}</tbody></table></div>
         <p class="note">Sector cap ${r.sectorCap} per sector · ${r.suggestions[0]?.windowCount ?? 0} historical windows per stock · ${r.suggestions.some((s) => s.source === 'synthetic') ? 'Some stocks use SYNTHETIC data (provider unreachable).' : 'Data source: Yahoo Finance daily bars.'} Simulated comparison, not a prediction.</p></section>`;
@@ -321,7 +327,7 @@ views.strategy = async () => {
     return busy(btn, async () => {
       const [rec, ch] = await Promise.all([
         api(`/strategy/${encodeURIComponent(f.ticker)}?horizon=${f.horizon}&risk=${f.risk}`),
-        api(`/stocks/${encodeURIComponent(f.ticker)}/chart?years=3`),
+        api(`/stocks/${encodeURIComponent(f.ticker)}/chart?years=${chartYears()}&interval=${state.chartInterval}`),
       ]);
       renderStrategy(rec, ch);
     });
@@ -358,7 +364,13 @@ function renderStrategy(rec, ch) {
       </section>
     </div>
     <section class="card" style="margin-top:16px">
-      <h2>${esc(rec.ticker)} · ${esc(ch.stock.company_name)} — last 3 years</h2>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <h2 style="margin:0">${esc(rec.ticker)} · ${esc(ch.stock.company_name)} — last ${chartYears()} years</h2>
+        <label class="field" style="margin:0">Bars
+          <select id="chartInterval">${['DAILY', 'WEEKLY', 'MONTHLY'].map((i) => `<option ${i === state.chartInterval ? 'selected' : ''}>${i}</option>`).join('')}</select>
+        </label>
+      </div>
+      <p class="note" style="margin:6px 0 10px">Indicator panel recomputed on ${state.chartInterval.toLowerCase()} bars (resampled from daily OHLCV); the recommendation above is backtested on daily bars.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${Object.values(ch.signals).map((x) => `<span class="muted" style="font-size:12px">${esc(x.label)} ${pill(x.signal)}</span>`).join('')}</div>
       <div class="chart-box"><canvas id="priceChart"></canvas></div>
       <div class="chart-box short"><canvas id="rsiChart"></canvas></div>
@@ -404,6 +416,17 @@ function renderStrategy(rec, ch) {
     type: 'line',
     data: { labels: ch.dates, datasets: [ds('RSI 14', ch.rsi, '#8a5a9e')] },
     options: baseChartOptions({ scales: { x: { display: false }, y: { min: 0, max: 100, ticks: { stepSize: 30, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
+  });
+
+  // Recompute the indicator panel on DAILY / WEEKLY / MONTHLY bars (Report #1, 2.4).
+  $('#chartInterval').addEventListener('change', async (e) => {
+    state.chartInterval = e.target.value;
+    try {
+      const next = await api(`/stocks/${encodeURIComponent(rec.ticker)}/chart?years=${chartYears()}&interval=${state.chartInterval}`);
+      renderStrategy(rec, next);
+    } catch (err) {
+      toast(err.message, true);
+    }
   });
 }
 
