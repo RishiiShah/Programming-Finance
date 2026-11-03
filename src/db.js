@@ -1,0 +1,170 @@
+// Persistence layer. Uses Node's built-in SQLite so the project runs with zero setup;
+// table names and columns mirror the MySQL design in Report #1 (Section 5) so the
+// schema can be ported to MySQL later. Money is stored as integer cents.
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS investor (
+  investor_id     INTEGER PRIMARY KEY,
+  name            TEXT NOT NULL,
+  risk_tolerance  TEXT NOT NULL CHECK (risk_tolerance IN ('LOW','MEDIUM','HIGH')),
+  created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS portfolio (
+  portfolio_id         INTEGER PRIMARY KEY,
+  investor_id          INTEGER NOT NULL REFERENCES investor(investor_id),
+  name                 TEXT NOT NULL,
+  horizon_years        INTEGER NOT NULL CHECK (horizon_years IN (1,2,5)),
+  initial_cash_cents   INTEGER NOT NULL CHECK (initial_cash_cents > 0),
+  cash_cents           INTEGER NOT NULL CHECK (cash_cents >= 0),
+  reserved_cash_cents  INTEGER NOT NULL DEFAULT 0 CHECK (reserved_cash_cents >= 0),
+  realized_pnl_cents   INTEGER NOT NULL DEFAULT 0,
+  created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  CHECK (reserved_cash_cents <= cash_cents)
+);
+
+CREATE TABLE IF NOT EXISTS holding (
+  portfolio_id     INTEGER NOT NULL REFERENCES portfolio(portfolio_id),
+  ticker           TEXT NOT NULL,
+  shares           INTEGER NOT NULL CHECK (shares >= 0),
+  avg_cost         REAL NOT NULL DEFAULT 0,
+  reserved_shares  INTEGER NOT NULL DEFAULT 0 CHECK (reserved_shares >= 0),
+  PRIMARY KEY (portfolio_id, ticker),
+  CHECK (reserved_shares <= shares)
+);
+
+CREATE TABLE IF NOT EXISTS stock (
+  ticker         TEXT PRIMARY KEY,
+  company_name   TEXT NOT NULL,
+  sector         TEXT NOT NULL,
+  last_price     REAL,
+  last_quote_at  TEXT,
+  last_updated   TEXT,
+  source         TEXT
+);
+
+CREATE TABLE IF NOT EXISTS price_bar (
+  ticker  TEXT NOT NULL REFERENCES stock(ticker),
+  date    TEXT NOT NULL,
+  open    REAL NOT NULL,
+  high    REAL NOT NULL,
+  low     REAL NOT NULL,
+  close   REAL NOT NULL,
+  volume  INTEGER NOT NULL,
+  source  TEXT NOT NULL,
+  PRIMARY KEY (ticker, date)
+);
+
+CREATE TABLE IF NOT EXISTS hedge (
+  hedge_id             INTEGER PRIMARY KEY,
+  portfolio_id         INTEGER NOT NULL REFERENCES portfolio(portfolio_id),
+  window_days          INTEGER NOT NULL,
+  amount_cents         INTEGER NOT NULL,
+  expected_volatility  REAL NOT NULL,
+  status               TEXT NOT NULL CHECK (status IN ('OPEN','UNWOUND')),
+  created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS hedge_leg (
+  hedge_id  INTEGER NOT NULL REFERENCES hedge(hedge_id),
+  ticker    TEXT NOT NULL,
+  weight    REAL NOT NULL CHECK (weight >= 0 AND weight <= 1),
+  shares    INTEGER NOT NULL CHECK (shares >= 0),
+  PRIMARY KEY (hedge_id, ticker)
+);
+
+CREATE TABLE IF NOT EXISTS basket (
+  basket_id       INTEGER PRIMARY KEY,
+  ticker          TEXT NOT NULL,
+  side            TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
+  window_end      TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('OPEN','SUBMITTED','FILLED','FAILED')),
+  total_quantity  INTEGER NOT NULL DEFAULT 0,
+  fill_price      REAL,
+  reason          TEXT,
+  created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  order_id             INTEGER PRIMARY KEY,
+  portfolio_id         INTEGER NOT NULL REFERENCES portfolio(portfolio_id),
+  ticker               TEXT NOT NULL,
+  side                 TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
+  quantity             INTEGER NOT NULL CHECK (quantity > 0),
+  type                 TEXT NOT NULL CHECK (type IN ('MARKET','LIMIT')),
+  limit_price          REAL CHECK (limit_price IS NULL OR limit_price > 0),
+  status               TEXT NOT NULL CHECK (status IN ('PENDING','BASKETED','FILLED','REJECTED','CANCELLED')),
+  reserved_cash_cents  INTEGER NOT NULL DEFAULT 0,
+  reserved_shares      INTEGER NOT NULL DEFAULT 0,
+  fill_price           REAL,
+  filled_at            TEXT,
+  basket_id            INTEGER REFERENCES basket(basket_id),
+  hedge_id             INTEGER REFERENCES hedge(hedge_id),
+  reject_reason        TEXT,
+  created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at           TEXT
+);
+
+CREATE TABLE IF NOT EXISTS basket_member (
+  basket_id  INTEGER NOT NULL REFERENCES basket(basket_id),
+  order_id   INTEGER NOT NULL UNIQUE REFERENCES orders(order_id),
+  quantity   INTEGER NOT NULL,
+  PRIMARY KEY (basket_id, order_id)
+);
+
+CREATE TABLE IF NOT EXISTS event_log (
+  id       INTEGER PRIMARY KEY,
+  at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  level    TEXT NOT NULL,
+  message  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_portfolio ON orders(portfolio_id);
+CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+`;
+
+let db = null;
+let txDepth = 0;
+
+export function initDb(file = process.env.DB_FILE || 'data/papertrade.db') {
+  if (db) db.close();
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
+  db = new DatabaseSync(file);
+  db.exec('PRAGMA foreign_keys = ON;');
+  if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
+  db.exec(SCHEMA);
+  return db;
+}
+
+export function getDb() {
+  if (!db) throw new Error('Database not initialised; call initDb() first');
+  return db;
+}
+
+export const q = {
+  get: (sql, ...params) => getDb().prepare(sql).get(...params),
+  all: (sql, ...params) => getDb().prepare(sql).all(...params),
+  run: (sql, ...params) => getDb().prepare(sql).run(...params),
+};
+
+// Runs fn atomically. Nested calls join the outer transaction, so a hedge or basket
+// that fills several orders commits or rolls back as one unit.
+export function tx(fn) {
+  const d = getDb();
+  if (txDepth > 0) return fn();
+  txDepth++;
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    d.exec('COMMIT');
+    return result;
+  } catch (err) {
+    d.exec('ROLLBACK');
+    throw err;
+  } finally {
+    txDepth--;
+  }
+}

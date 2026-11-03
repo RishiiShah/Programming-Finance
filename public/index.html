@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Paper Trader</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">PT</span>
+      <div>
+        <div class="brand-name">Paper Trader</div>
+        <div class="brand-sub">Programming Finance · simulated trading only</div>
+      </div>
+    </div>
+    <div class="context">
+      <label>Investor <select id="investorSelect"></select></label>
+      <label>Portfolio <select id="portfolioSelect"></select></label>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="sidenav" id="nav">
+      <a href="#setup" data-view="setup"><span class="uc">UC-1/2</span>Setup</a>
+      <a href="#dashboard" data-view="dashboard"><span class="uc">UC-8</span>Dashboard</a>
+      <a href="#suggestions" data-view="suggestions"><span class="uc">UC-3</span>Suggestions</a>
+      <a href="#strategy" data-view="strategy"><span class="uc">UC-4</span>Strategy advisor</a>
+      <a href="#trade" data-view="trade"><span class="uc">UC-5</span>Trade</a>
+      <a href="#hedge" data-view="hedge"><span class="uc">UC-6</span>Hedge</a>
+      <a href="#baskets" data-view="baskets"><span class="uc">UC-7</span>Baskets</a>
+      <a href="#console" data-view="console"><span class="uc">LOG</span>Console</a>
+    </nav>
+    <main id="main" tabindex="-1"></main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

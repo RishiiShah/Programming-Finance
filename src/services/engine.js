@@ -1,0 +1,58 @@
+// Automatic simulator actions: submit baskets at cutoff, fill marketable LIMIT orders,
+// and fill MARKET orders that were returned to PENDING (e.g. single-member baskets).
+import { q } from '../db.js';
+import { log } from '../util.js';
+import { getQuote } from './stock.js';
+import { dueBaskets, submitBasket } from './basket.js';
+import { fillOrder } from './orders.js';
+
+export function runCycle(now = new Date()) {
+  const result = { basketsSubmitted: 0, ordersFilled: 0, ordersWaiting: 0 };
+
+  for (const id of dueBaskets(now)) {
+    submitBasket(id, now);
+    result.basketsSubmitted++;
+  }
+
+  const pending = q.all(`SELECT * FROM orders WHERE status = 'PENDING' AND hedge_id IS NULL ORDER BY order_id`);
+  for (const o of pending) {
+    const quote = getQuote(o.ticker, now);
+    if (quote.status !== 'OK') {
+      result.ordersWaiting++; // never fill against a stale or missing quote
+      continue;
+    }
+    const marketable =
+      o.type === 'MARKET' ||
+      (o.side === 'BUY' && quote.price <= o.limit_price) ||
+      (o.side === 'SELL' && quote.price >= o.limit_price);
+    if (!marketable) {
+      result.ordersWaiting++;
+      continue;
+    }
+    const filled = fillOrder(o.order_id, quote.price, now);
+    if (filled.status === 'FILLED') result.ordersFilled++;
+  }
+
+  if (result.basketsSubmitted || result.ordersFilled) {
+    log(`Engine cycle: ${result.basketsSubmitted} basket(s) submitted, ${result.ordersFilled} order(s) filled, ${result.ordersWaiting} waiting`);
+  }
+  return result;
+}
+
+let timer = null;
+export function startEngine(intervalMs = 5000) {
+  stopEngine();
+  timer = setInterval(() => {
+    try {
+      runCycle();
+    } catch (err) {
+      log(`Engine cycle error: ${err.message}`, 'ERROR');
+    }
+  }, intervalMs);
+  timer.unref?.();
+}
+
+export function stopEngine() {
+  if (timer) clearInterval(timer);
+  timer = null;
+}
