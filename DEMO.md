@@ -23,9 +23,9 @@ PRICE_SOURCE=synthetic npm run demo   # synthetic bars are always labelled "synt
 
 Checklist right before you start:
 
-- [ ] `npm test` → 30 specs, 0 failures
+- [ ] `npm test` → 52 specs, 0 failures
 - [ ] `curl -s localhost:3000/api/investors` returns Demo Alice and Demo Bob
-- [ ] Dashboard shows 5 KPI cards and an allocation chart (Chart.js is vendored, no CDN)
+- [ ] Dashboard shows 5 KPI cards, an allocation chart and the equity line (Chart.js is vendored, no CDN)
 - [ ] Browser zoom at 100 %, window at least 1280 px wide
 
 ## Script
@@ -33,7 +33,7 @@ Checklist right before you start:
 | # | Screen | Do this | Say / point at |
 |---|---|---|---|
 | 1 | Setup (UC-1/2) | Register `Demo Carol`, risk MEDIUM. Create portfolio `Carol 1y`, $100,000, 1 year. | Investor owns portfolios; horizon is a Portfolio field; cash and availability print to the console. |
-| 2 | Dashboard (UC-8) | Pick `Carol 1y`. | Equity = cash + Σ shares × latest valid quote. Reserved cash is money committed to open buys. Console prints cash / market value / return. |
+| 2 | Dashboard (UC-8) | Pick `Carol 1y`. | Equity = cash + Σ shares × latest valid quote. Reserved cash is money committed to open buys. Console prints cash / market value / return. The equity line starts at the initial cash and gains a point after every trade. |
 | 3 | Suggestions (UC-3) | *Generate suggestions* (20). | 43-stock universe ranked by the best strategy's risk-adjusted backtest over every horizon-length window, then a sector cap of 2 keeps it diversified. 20 picks across 11 sectors. |
 | 4 | Strategy advisor (UC-4) | Ticker `AAPL`, horizon 2, risk LOW → *Analyze*. Then switch **Bars** to WEEKLY and MONTHLY. | Rules, check schedule, 9 × 2-year windows, median and worst window, drawdown, trades/window. The indicator panel recomputes on weekly/monthly bars resampled from daily OHLCV (the recommendation itself stays a daily-bar backtest). |
 | 5 | Trade (UC-5) | BUY 10 MSFT, MARKET → *Place order*. | Status BASKETED, cash reserved immediately so a second order cannot spend it. Oversized order → REJECTED with `INSUFFICIENT_CASH`. LIMIT far below market → PENDING; *Cancel* releases the reserve. |
@@ -43,7 +43,7 @@ Checklist right before you start:
 
 ## Numbers from a reference run
 
-- 43 tickers, ~216,000 cached daily bars (20 years), 30 Jasmine specs.
+- 43 tickers, ~216,000 cached daily bars (20 years), 52 Jasmine specs.
 - AAPL, 2 years, LOW: Bollinger reversion, check WEEKLY, 9 windows, median +16.0 %,
   worst window +2.5 %, worst drawdown −25.9 %, 7.3 trades/window.
 - KO / XOM / NEE / AAPL, 1 year: weights 28.9 / 20.3 / 25.9 / 24.9 %,

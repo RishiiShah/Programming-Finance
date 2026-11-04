@@ -122,6 +122,17 @@ CREATE TABLE IF NOT EXISTS event_log (
   message  TEXT NOT NULL
 );
 
+-- Equity history: one row per valuation (on creation, after each trade, and once a
+-- minute from the engine). Used by the dashboard chart; never used for accounting.
+CREATE TABLE IF NOT EXISTS portfolio_snapshot (
+  portfolio_id        INTEGER NOT NULL REFERENCES portfolio(portfolio_id),
+  at                  TEXT NOT NULL,
+  cash_cents          INTEGER NOT NULL,
+  market_value_cents  INTEGER NOT NULL,
+  equity_cents        INTEGER NOT NULL,
+  PRIMARY KEY (portfolio_id, at)
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_portfolio ON orders(portfolio_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 `;

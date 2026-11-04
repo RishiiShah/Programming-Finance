@@ -42,6 +42,10 @@ export function createApp() {
     }
     res.json(s);
   });
+  // Equity history for the dashboard chart (display only; balances come from portfolio).
+  api.get('/portfolios/:id/history', (req, res) =>
+    res.json(portfolios.getHistory(Number(req.params.id), Number(req.query.limit || 300))),
+  );
 
   // UC-3 Suggestions
   api.get('/portfolios/:id/suggestions', async (req, res) => res.json(await portfolios.suggestStocks(Number(req.params.id), Number(req.query.n || 20))));

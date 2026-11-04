@@ -200,10 +200,26 @@ views.setup = async () => {
 
 views.dashboard = async () => {
   if (needPortfolio()) return;
-  const [s, orders] = await Promise.all([api(`/portfolios/${state.portfolioId}?announce=1`), api(`/portfolios/${state.portfolioId}/orders`)]);
+  const [s, orders, hist] = await Promise.all([
+    api(`/portfolios/${state.portfolioId}?announce=1`),
+    api(`/portfolios/${state.portfolioId}/orders`),
+    api(`/portfolios/${state.portfolioId}/history?limit=300`),
+  ]);
+  const okQuotes = s.holdings.filter((h) => h.quoteStatus === 'OK').length;
+  const quoteTimes = s.holdings.map((h) => Date.parse(h.quoteAsOf)).filter(Number.isFinite);
+  const oldestH = quoteTimes.length ? Math.max(0, Math.round((Date.now() - Math.min(...quoteTimes)) / 3_600_000)) : null;
+  const dataLine = s.holdings.length
+    ? `${okQuotes}/${s.holdings.length} quotes OK${oldestH != null ? ` · oldest ${oldestH}h` : ''}${s.dataSources.length ? ` · ${s.dataSources.join(' + ')}` : ''}`
+    : 'no positions yet — prices are cached daily bars';
   main.innerHTML = `
-    <h1>${esc(s.name)}</h1>
-    <p class="lede">${s.horizonYears}-year horizon · started with ${usd(s.initialCash)} · value = cash + Σ shares × latest valid quote.</p>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap">
+      <div>
+        <h1>${esc(s.name)}</h1>
+        <p class="lede" style="margin-bottom:8px">${s.horizonYears}-year horizon · started with ${usd(s.initialCash)} · value = cash + Σ shares × latest valid quote.</p>
+        <p class="note" style="margin:0 0 20px">Prices: ${esc(dataLine)} · equity history: ${hist.length} point(s)</p>
+      </div>
+      <button class="small ghost" id="dashRefresh">Refresh</button>
+    </div>
     <div class="grid kpis">
       <div class="kpi"><div class="label">Total equity</div><div class="value">${usd(s.totalEquity)}</div><div class="sub ${signCls(s.totalReturn)}">${pct(s.totalReturn, 2)}</div></div>
       <div class="kpi"><div class="label">Available cash</div><div class="value">${usd(s.availableCash)}</div><div class="sub">${usd(s.reservedCash)} reserved</div></div>
@@ -211,6 +227,12 @@ views.dashboard = async () => {
       <div class="kpi"><div class="label">Unrealized P&amp;L</div><div class="value ${signCls(s.unrealizedPnl)}">${usd(s.unrealizedPnl)}</div></div>
       <div class="kpi"><div class="label">Realized P&amp;L</div><div class="value ${signCls(s.realizedPnl)}">${usd(s.realizedPnl)}</div></div>
     </div>
+    <section class="card" style="margin-bottom:16px">
+      <h2>Equity since inception</h2>
+      ${hist.length > 1
+        ? '<div class="chart-box short" style="height:220px"><canvas id="equityChart"></canvas></div>'
+        : `<div class="empty">Recorded on creation, after each trade and once a minute — ${hist.length} point so far. Place an order to start the line.</div>`}
+    </section>
     <div class="grid split">
       <section class="card">
         <h2>Holdings</h2>
@@ -225,7 +247,9 @@ views.dashboard = async () => {
       </section>
       <section class="card">
         <h2>Allocation</h2>
-        ${s.totalEquity > 0 ? '<div class="chart-box"><canvas id="allocChart"></canvas></div>' : ''}
+        ${s.holdings.length
+          ? '<div class="chart-box"><canvas id="allocChart"></canvas></div>'
+          : '<div class="empty">Allocation appears once the portfolio holds positions.</div>'}
       </section>
     </div>
     <section class="card" style="margin-top:16px">
@@ -244,6 +268,37 @@ views.dashboard = async () => {
       options: { responsive: true, maintainAspectRatio: false, animation: false, plugins: { legend: { position: 'right', labels: { color: css('--ink-2'), boxWidth: 12 } }, tooltip: { callbacks: { label: (c) => `${c.label}: ${usd(c.parsed)}` } } } },
     });
   }
+
+  const eq = $('#equityChart');
+  if (eq) {
+    // Show clock times for a same-day session, dates once the history spans more than a day.
+    const span = hist.length > 1 ? Date.parse(hist.at(-1).at) - Date.parse(hist[0].at) : 0;
+    const label = (iso) => {
+      const d = new Date(iso);
+      if (span > 86_400_000) return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      const opts = { hour: '2-digit', minute: '2-digit' };
+      if (span <= 600_000) opts.second = '2-digit';
+      return d.toLocaleTimeString([], opts);
+    };
+    chart(eq, {
+      type: 'line',
+      data: {
+        labels: hist.map((p) => label(p.at)),
+        datasets: [
+          { label: 'Equity', data: hist.map((p) => p.equity), borderColor: css('--accent'), backgroundColor: css('--accent-soft'), borderWidth: 2, pointRadius: 2, tension: 0.25, fill: true },
+          { label: 'Initial cash', data: hist.map(() => s.initialCash), borderColor: css('--ink-3'), borderDash: [5, 4], borderWidth: 1, pointRadius: 0 },
+        ],
+      },
+      options: baseChartOptions({
+        scales: {
+          x: { ticks: { color: css('--ink-3'), maxTicksLimit: 6, maxRotation: 0 }, grid: { display: false } },
+          y: { ticks: { color: css('--ink-3') }, grid: { color: css('--line') } },
+        },
+        plugins: { legend: { labels: { color: css('--ink-3'), boxWidth: 12 } }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${usd(c.parsed.y)}` } } },
+      }),
+    });
+  }
+  $('#dashRefresh').addEventListener('click', () => render());
 };
 
 function ordersTable(orders, withCancel) {
@@ -337,6 +392,7 @@ views.strategy = async () => {
 };
 
 function renderStrategy(rec, ch) {
+  if (!$('#stratOut')) return; // navigated away while the request was in flight
   state.charts.forEach((c) => c.destroy());
   state.charts = [];
   const b = rec.best;
@@ -652,13 +708,19 @@ async function render() {
   state.timers.forEach(clearInterval);
   state.timers = [];
   const view = location.hash.slice(1) || (state.portfolioId ? 'dashboard' : 'setup');
-  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
+  document.querySelectorAll('#nav a').forEach((a) => {
+    const active = a.dataset.view === view;
+    a.classList.toggle('active', active);
+    if (active) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
   main.innerHTML = '<p class="muted"><span class="spinner"></span>Loading…</p>';
   try {
     await (views[view] || views.dashboard)();
   } catch (err) {
     main.innerHTML = `<h1>Something went wrong</h1><p class="neg">${esc(err.message)}</p>`;
   }
+  main.focus({ preventScroll: true });
 }
 
 window.addEventListener('hashchange', render);

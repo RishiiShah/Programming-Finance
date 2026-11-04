@@ -19,6 +19,7 @@ export function createPortfolio({ investorId, cash, horizonYears, name }) {
   );
   const p = getPortfolioRow(Number(lastInsertRowid));
   log(`UC-2 Portfolio #${p.portfolio_id} "${label}" created for investor #${investorId}: horizon ${h}y, cash ${fmtUsd(fromCents(cents))}`);
+  snapshotPortfolio(p.portfolio_id);
   return p;
 }
 
@@ -50,11 +51,12 @@ export function getSummary(portfolioId, now = new Date()) {
     } else {
       unpriced++;
     }
-    const stock = q.get('SELECT company_name, sector FROM stock WHERE ticker = ?', h.ticker);
+    const stock = q.get('SELECT company_name, sector, source FROM stock WHERE ticker = ?', h.ticker);
     return {
       ticker: h.ticker,
       companyName: stock?.company_name,
       sector: stock?.sector,
+      source: stock?.source,
       shares: h.shares,
       reservedShares: h.reserved_shares,
       avgCost: h.avg_cost,
@@ -85,6 +87,7 @@ export function getSummary(portfolioId, now = new Date()) {
     realizedPnl: fromCents(p.realized_pnl_cents),
     unrealizedPnl: unrealized,
     unpricedHoldings: unpriced,
+    dataSources: [...new Set(holdings.map((h) => h.source).filter(Boolean))],
     holdings,
   };
 }
@@ -148,4 +151,58 @@ export async function suggestStocks(portfolioId, n = 20) {
   }
   log(`UC-3 Suggested ${picks.length} stocks across ${Object.keys(perSector).length} sectors for portfolio #${portfolioId} (${p.horizon_years}y, ${inv.risk_tolerance})`);
   return { portfolioId, horizonYears: p.horizon_years, riskTolerance: inv.risk_tolerance, sectorCap: cap, suggestions: picks };
+}
+
+// ---------------------------------------------------------------------------
+// Equity history. A snapshot is a valuation at one instant: cash + shares × quote.
+// Recorded on creation, after every trade, and (throttled) by the engine, so the
+// dashboard can draw the equity line. Snapshots are display-only: balances always
+// come from portfolio/holding, never from this table.
+// ---------------------------------------------------------------------------
+
+export const SNAPSHOT_MIN_INTERVAL_MS = 60_000;
+
+export function snapshotPortfolio(portfolioId, now = new Date(), { minIntervalMs = 0 } = {}) {
+  const p = getPortfolioRow(portfolioId);
+  if (minIntervalMs > 0) {
+    const last = q.get('SELECT at FROM portfolio_snapshot WHERE portfolio_id = ? ORDER BY at DESC LIMIT 1', portfolioId);
+    if (last && now.getTime() - Date.parse(last.at) < minIntervalMs) return null;
+  }
+  let marketValue = 0;
+  for (const h of getHoldings(portfolioId)) {
+    const quote = getQuote(h.ticker, now);
+    if (quote.price != null) marketValue += h.shares * quote.price;
+  }
+  const cash = fromCents(p.cash_cents);
+  const equity = cash + marketValue;
+  const at = now.toISOString();
+  q.run(
+    `INSERT OR REPLACE INTO portfolio_snapshot (portfolio_id, at, cash_cents, market_value_cents, equity_cents)
+     VALUES (?, ?, ?, ?, ?)`,
+    portfolioId, at, p.cash_cents, Math.round(marketValue * 100), Math.round(equity * 100),
+  );
+  return { at, cash, marketValue, equity };
+}
+
+// Called once per engine cycle; the interval keeps the table small on a long-running server.
+export function snapshotAll(now = new Date(), minIntervalMs = SNAPSHOT_MIN_INTERVAL_MS) {
+  for (const { portfolio_id } of q.all('SELECT portfolio_id FROM portfolio ORDER BY portfolio_id')) {
+    snapshotPortfolio(portfolio_id, now, { minIntervalMs });
+  }
+}
+
+export function getHistory(portfolioId, limit = 300) {
+  getPortfolioRow(portfolioId);
+  return q.all(
+    `SELECT at, cash_cents, market_value_cents, equity_cents
+     FROM portfolio_snapshot WHERE portfolio_id = ? ORDER BY at DESC LIMIT ?`,
+    portfolioId, Math.max(2, Number(limit) || 300),
+  )
+    .reverse()
+    .map((r) => ({
+      at: r.at,
+      cash: fromCents(r.cash_cents),
+      marketValue: fromCents(r.market_value_cents),
+      equity: fromCents(r.equity_cents),
+    }));
 }

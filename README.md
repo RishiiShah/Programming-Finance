@@ -11,7 +11,7 @@ npm run demo:reset       # wipe the local DB, cache 20y of prices for 43 stocks 
 npm run demo             # http://localhost:3000 with a 15s basket window
 npm start                # normal run (45s basket window)
 npm run refresh          # re-download quotes if the cached ones have gone STALE
-npm test                 # 30 Jasmine specs
+npm test                 # 52 Jasmine specs
 ```
 
 `DEMO.md` is the presentation runbook: one step per use case, expected numbers, timings,
@@ -53,3 +53,22 @@ Every outcome is also printed to the server console (and shown on the Console pa
 - **Market buy buffer:** 2 % above the quote is reserved.
 - **Basket rule:** executes only with members from ≥ 2 different investors; otherwise each order fills individually.
 - **Backtests:** signals at a bar's close execute at the next bar's open; no transaction costs.
+- **Equity history:** each valuation (creation, every fill, and once a minute from the engine) is
+  stored in `portfolio_snapshot` and drawn as the dashboard's equity line. Snapshots are
+  display-only — balances always come from `portfolio`/`holding`, never from this table.
+  Read it with `GET /api/portfolios/:id/history?limit=300` (oldest first).
+
+## API at a glance
+
+| Method | Path | Use case |
+|---|---|---|
+| `GET/POST` | `/api/investors` · `PATCH /api/investors/:id` | UC-1 register, list, update risk tolerance |
+| `POST` | `/api/portfolios` | UC-2 create a portfolio |
+| `GET` | `/api/portfolios/:id` (`?announce=1` to log) | UC-8 valuation: cash, market value, equity, return |
+| `GET` | `/api/portfolios/:id/history` | equity snapshots for the dashboard chart |
+| `GET` | `/api/portfolios/:id/suggestions?n=20` | UC-3 ranked, sector-capped picks |
+| `GET` | `/api/strategy/:ticker?horizon=2&risk=LOW` | UC-4 rules, schedule, backtest |
+| `POST` | `/api/orders`, `POST /api/orders/:id/cancel` | UC-5 place / cancel |
+| `POST` | `/api/hedges/optimize`, `/api/hedges`, `/api/hedges/:id/unwind` | UC-6 coupled investment |
+| `GET` | `/api/baskets` | UC-7 pooled orders and their fills |
+| `POST` | `/api/engine/cycle` | force a basket cutoff (used by the demo) |

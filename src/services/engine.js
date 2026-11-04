@@ -5,6 +5,7 @@ import { log } from '../util.js';
 import { getQuote } from './stock.js';
 import { dueBaskets, submitBasket } from './basket.js';
 import { fillOrder } from './orders.js';
+import { snapshotAll } from './portfolio.js';
 
 export function runCycle(now = new Date()) {
   const result = { basketsSubmitted: 0, ordersFilled: 0, ordersWaiting: 0 };
@@ -36,6 +37,8 @@ export function runCycle(now = new Date()) {
   if (result.basketsSubmitted || result.ordersFilled) {
     log(`Engine cycle: ${result.basketsSubmitted} basket(s) submitted, ${result.ordersFilled} order(s) filled, ${result.ordersWaiting} waiting`);
   }
+  // Keep the equity history moving even when nothing trades (throttled to once a minute).
+  snapshotAll(now);
   return result;
 }
 

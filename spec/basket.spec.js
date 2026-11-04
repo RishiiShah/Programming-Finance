@@ -1,5 +1,5 @@
 import { freshDb, makePortfolio, withQuote } from './helpers/fixtures.js';
-import { placeOrder, cancelOrder, getOrder } from '../src/services/orders.js';
+import { placeOrder, cancelOrder, getOrder, rejectOrder } from '../src/services/orders.js';
 import { submitBasket, listBaskets } from '../src/services/basket.js';
 import { getSummary } from '../src/services/portfolio.js';
 
@@ -47,6 +47,16 @@ describe('Basket trades', () => {
     cancelOrder(o1.order_id);
     expect(getSummary(a.portfolio_id).reservedCash).toBe(0);
     expect(listBaskets()[0].totalQuantity).toBe(5);
+  });
+
+  it('keeps the pooled quantity in step when a member is rejected before cutoff', () => {
+    const o1 = placeOrder({ portfolioId: a.portfolio_id, ticker: 'KO', side: 'BUY', quantity: 3 });
+    const o2 = placeOrder({ portfolioId: b.portfolio_id, ticker: 'KO', side: 'BUY', quantity: 5 });
+    expect(listBaskets()[0].totalQuantity).toBe(8);
+    rejectOrder(o2.order_id, 'TEST: member dropped');
+    expect(listBaskets()[0].totalQuantity).toBe(3);
+    expect(getOrder(o1.order_id).status).toBe('BASKETED');
+    expect(getSummary(b.portfolio_id).reservedCash).toBe(0);
   });
 
   it('rejects members that can no longer afford the fill and executes the rest', () => {

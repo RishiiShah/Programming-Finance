@@ -4,7 +4,7 @@
 import { q, tx } from '../db.js';
 import { AppError, fromCents, log, normalizeTicker, fmtUsd, nowIso } from '../util.js';
 import { getQuote } from './stock.js';
-import { getPortfolioRow } from './portfolio.js';
+import { getPortfolioRow, snapshotPortfolio } from './portfolio.js';
 import { addOrderToBasket, removeFromBasket } from './basket.js';
 
 export const orderConfig = {
@@ -133,6 +133,10 @@ export function rejectOrder(orderId, reason) {
       `UPDATE orders SET status = 'REJECTED', reject_reason = ?, reserved_cash_cents = 0, reserved_shares = 0, basket_id = NULL, updated_at = ? WHERE order_id = ?`,
       reason, nowIso(), orderId,
     );
+    const member = q.get('SELECT basket_id FROM basket_member WHERE order_id = ?', orderId);
+    if (member) {
+      q.run('UPDATE basket SET total_quantity = MAX(0, total_quantity - ?) WHERE basket_id = ?', o.quantity, member.basket_id);
+    }
     q.run('DELETE FROM basket_member WHERE order_id = ?', orderId);
     log(`Order #${orderId} REJECTED: ${reason}`, 'WARN');
     return getOrder(orderId);
@@ -187,6 +191,9 @@ export function settleFill(orderId, price, now = new Date()) {
   );
   if (res.changes !== 1) throw new AppError(`Order ${orderId} changed concurrently`, 409, 'CONFLICT');
   log(`Order #${orderId} FILLED: ${o.side} ${o.quantity} ${o.ticker} @ ${fmtUsd(price)} = ${fmtUsd(fromCents(amount))}`);
+  // Record the post-trade equity point in the same transaction as the fill, so the
+  // dashboard line never disagrees with the balances it is drawn next to.
+  snapshotPortfolio(o.portfolio_id, now);
   return getOrder(orderId);
 }
 
