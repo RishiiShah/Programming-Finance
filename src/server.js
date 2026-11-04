@@ -124,7 +124,8 @@ export function createApp() {
 
   // UC-7 Baskets + engine
   api.get('/baskets', (req, res) => res.json({ windowSec: basketConfig.windowMs / 1000, baskets: listBaskets() }));
-  api.post('/engine/cycle', (req, res) => res.json(runCycle()));
+  // ?force=1 closes any OPEN basket window immediately (demo button); the engine never forces.
+  api.post('/engine/cycle', (req, res) => res.json(runCycle(new Date(), { force: req.query.force === '1' })));
 
   // Console feed
   api.get('/events', (req, res) => {

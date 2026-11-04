@@ -106,8 +106,14 @@ export function submitBasket(basketId, now = new Date()) {
   return q.get('SELECT * FROM basket WHERE basket_id = ?', basketId);
 }
 
-export function dueBaskets(now = new Date()) {
-  return q.all(`SELECT basket_id FROM basket WHERE status = 'OPEN' AND window_end <= ?`, nowIso(now)).map((r) => r.basket_id);
+// `force` closes the window early — used by the demo's "Run trading cycle now" button, so a
+// presenter does not have to wait out the cutoff. The background engine never forces.
+export function dueBaskets(now = new Date(), force = false) {
+  const sql = force
+    ? `SELECT basket_id FROM basket WHERE status = 'OPEN'`
+    : `SELECT basket_id FROM basket WHERE status = 'OPEN' AND window_end <= ?`;
+  const rows = force ? q.all(sql) : q.all(sql, nowIso(now));
+  return rows.map((r) => r.basket_id);
 }
 
 export function listBaskets(limit = 50) {

@@ -23,7 +23,7 @@ PRICE_SOURCE=synthetic npm run demo   # synthetic bars are always labelled "synt
 
 Checklist right before you start:
 
-- [ ] `npm test` → 60 specs, 0 failures
+- [ ] `npm test` → 61 specs, 0 failures
 - [ ] `curl -s localhost:3000/api/investors` returns Demo Alice and Demo Bob
 - [ ] Dashboard shows 5 KPI cards, an allocation chart and the equity line (Chart.js is vendored, no CDN)
 - [ ] Browser zoom at 100 %, window at least 1280 px wide
@@ -44,7 +44,7 @@ Checklist right before you start:
 
 ## Numbers from a reference run
 
-- 43 tickers, ~216,000 cached daily bars (20 years), 60 Jasmine specs.
+- 43 tickers, ~216,000 cached daily bars (20 years), 61 Jasmine specs.
 - AAPL, 2 years, LOW: **Buy & hold (baseline)**, check DAILY, 9 windows, median +57.6 %,
   worst window +10.9 %, worst drawdown −38.4 %, 1.0 trades/window.
   MACD signal-line (monthly) is a very close second (score 0.27 vs 0.29, drawdown −25.4 %),

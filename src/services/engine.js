@@ -11,12 +11,14 @@ import { pruneNews } from './news.js';
 const PRUNE_EVERY_MS = 3_600_000;
 let lastPrune = 0;
 
-export function runCycle(now = new Date()) {
+export function runCycle(now = new Date(), { force = false } = {}) {
   const result = { basketsSubmitted: 0, ordersFilled: 0, ordersWaiting: 0 };
 
-  for (const id of dueBaskets(now)) {
+  for (const id of dueBaskets(now, force)) {
     submitBasket(id, now);
     result.basketsSubmitted++;
+    // Basket members are settled inside submitBasket, so count them here as filled too.
+    result.ordersFilled += q.get(`SELECT COUNT(*) AS n FROM orders WHERE basket_id = ? AND status = 'FILLED'`, id).n;
   }
 
   const pending = q.all(`SELECT * FROM orders WHERE status = 'PENDING' AND hedge_id IS NULL ORDER BY order_id`);

@@ -597,7 +597,7 @@ views.trade = async () => {
     });
   });
   $('#cycleBtn').addEventListener('click', (e) => busy(e.target, async () => {
-    const r = await api('/engine/cycle', { method: 'POST' });
+    const r = await api('/engine/cycle?force=1', { method: 'POST' });
     toast(`Cycle: ${r.basketsSubmitted} basket(s) submitted, ${r.ordersFilled} filled, ${r.ordersWaiting} waiting`);
     refresh();
   }));
@@ -713,7 +713,7 @@ views.baskets = async () => {
     <div style="margin-bottom:12px"><button class="ghost" id="cycleBtn">Run trading cycle now</button></div>
     <div id="basketList"></div>`;
   $('#cycleBtn').addEventListener('click', (e) => busy(e.target, async () => {
-    const r = await api('/engine/cycle', { method: 'POST' });
+    const r = await api('/engine/cycle?force=1', { method: 'POST' });
     toast(`Cycle: ${r.basketsSubmitted} basket(s) submitted, ${r.ordersFilled} filled`);
     refresh();
   }));

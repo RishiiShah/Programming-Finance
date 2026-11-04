@@ -2,6 +2,7 @@ import { freshDb, makePortfolio, withQuote } from './helpers/fixtures.js';
 import { placeOrder, cancelOrder, getOrder, rejectOrder } from '../src/services/orders.js';
 import { submitBasket, listBaskets } from '../src/services/basket.js';
 import { getSummary } from '../src/services/portfolio.js';
+import { runCycle } from '../src/services/engine.js';
 
 describe('Basket trades', () => {
   let a;
@@ -57,6 +58,22 @@ describe('Basket trades', () => {
     expect(listBaskets()[0].totalQuantity).toBe(3);
     expect(getOrder(o1.order_id).status).toBe('BASKETED');
     expect(getSummary(b.portfolio_id).reservedCash).toBe(0);
+  });
+
+  it('closes an open window early only when forced (demo button)', () => {
+    const o1 = placeOrder({ portfolioId: a.portfolio_id, ticker: 'KO', side: 'BUY', quantity: 3 });
+    const o2 = placeOrder({ portfolioId: b.portfolio_id, ticker: 'KO', side: 'BUY', quantity: 5 });
+
+    const early = runCycle(new Date());
+    expect(early.basketsSubmitted).toBe(0);
+    expect(getOrder(o1.order_id).status).toBe('BASKETED');
+
+    const forced = runCycle(new Date(), { force: true });
+    expect(forced.basketsSubmitted).toBe(1);
+    expect(forced.ordersFilled).toBe(2);
+    expect(getOrder(o1.order_id).status).toBe('FILLED');
+    expect(getOrder(o2.order_id).status).toBe('FILLED');
+    expect(getOrder(o1.order_id).fill_price).toBe(50);
   });
 
   it('rejects members that can no longer afford the fill and executes the rest', () => {

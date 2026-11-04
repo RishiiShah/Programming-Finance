@@ -11,7 +11,7 @@ npm run demo:reset       # wipe the local DB, cache 20y of prices for 43 stocks 
 npm run demo             # http://localhost:3000 with a 15s basket window
 npm start                # normal run (45s basket window)
 npm run refresh          # re-download quotes if the cached ones have gone STALE
-npm test                 # 60 Jasmine specs
+npm test                 # 61 Jasmine specs
 ```
 
 `DEMO.md` is the presentation runbook: one step per use case, expected numbers, timings,
@@ -79,4 +79,4 @@ Every outcome is also printed to the server console (and shown on the Console pa
 | `POST` | `/api/hedges/optimize`, `/api/hedges`, `/api/hedges/:id/unwind` | UC-6 coupled investment |
 | `GET` | `/api/stocks/:ticker/quote`, `/chart`, `/news` | quote freshness, indicator panel, optional headlines |
 | `GET` | `/api/baskets` | UC-7 pooled orders and their fills |
-| `POST` | `/api/engine/cycle` | force a basket cutoff (used by the demo) |
+| `POST` | `/api/engine/cycle?force=1` | close open basket windows now (the demo button; the background engine never forces) |
