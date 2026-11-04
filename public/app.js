@@ -365,7 +365,7 @@ views.strategy = async () => {
   state.prefill = null;
   main.innerHTML = `
     <h1>Strategy advisor</h1>
-    <p class="lede">Backtests five rule sets × three check schedules over every non-overlapping horizon-length window in up to 20 years of history. Signals use only data available at each decision and execute at the next open.</p>
+    <p class="lede">Backtests five rule sets across daily, weekly and monthly check schedules (13 combinations) over every non-overlapping horizon-length window in up to 20 years of history. Signals use only data available at each decision and execute at the next open.</p>
     <form class="inline" id="stratForm">
       <label class="field">Ticker<input name="ticker" value="${esc(ticker)}" required style="width:110px;text-transform:uppercase" /></label>
       <label class="field">Horizon

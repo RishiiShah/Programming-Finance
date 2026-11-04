@@ -15,7 +15,8 @@ npm test                 # 61 Jasmine specs
 ```
 
 `DEMO.md` is the presentation runbook: one step per use case, expected numbers, timings,
-and what to do if the network or a quote fails.
+and what to do if the network or a quote fails. `DEMO_GUIDE.md` is the detailed presenter's
+guide: what every screen and control does, what happens behind it, and what to say.
 
 Environment options: `PORT` (3000), `PRICE_SOURCE` (`yahoo` | `synthetic`),
 `QUOTE_MAX_AGE_DAYS` (5), `BASKET_WINDOW_SEC` (45), `MARKET_BUY_BUFFER` (0.02),

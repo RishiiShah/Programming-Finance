@@ -3,6 +3,9 @@
 Target: walk UC-1 … UC-8 in about 8 minutes, with every outcome visible both on screen
 and on the server console (Report #1, Section 3).
 
+For a full explanation of every screen and control — what to click, what happens behind it,
+and what to say — see `DEMO_GUIDE.md`. This file is the short version to keep beside you.
+
 ## Before the demo (5 minutes)
 
 ```bash
