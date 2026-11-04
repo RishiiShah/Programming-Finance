@@ -35,7 +35,7 @@ Checklist right before you start:
 | 1 | Setup (UC-1/2) | Register `Demo Carol`, risk MEDIUM. Create portfolio `Carol 1y`, $100,000, 1 year. | Investor owns portfolios; horizon is a Portfolio field; cash and availability print to the console. |
 | 2 | Dashboard (UC-8) | Pick `Carol 1y`. | Equity = cash + Σ shares × latest valid quote. Reserved cash is money committed to open buys. Console prints cash / market value / return. The equity line starts at the initial cash and gains a point after every trade. |
 | 3 | Suggestions (UC-3) | *Generate suggestions* (20). | 43-stock universe ranked by the best strategy's risk-adjusted backtest over every horizon-length window, then a sector cap of 2 keeps it diversified. 20 picks across 11 sectors. |
-| 4 | Strategy advisor (UC-4) | Ticker `AAPL`, horizon 2, risk LOW → *Analyze*. Then switch **Bars** to WEEKLY and MONTHLY. | Rules, check schedule, 9 × 2-year windows, median and worst window, drawdown, trades/window. The indicator panel recomputes on weekly/monthly bars resampled from daily OHLCV (the recommendation itself stays a daily-bar backtest). |
+| 4 | Strategy advisor (UC-4) | Ticker `AAPL`, horizon 2, risk LOW → *Analyze*. Then switch **Bars** to WEEKLY and MONTHLY. | Rules, check schedule, 9 × 2-year windows, median and worst window, drawdown, trades/window. Buy & hold is ranked alongside the rule sets, so it can legitimately win. The indicator panel recomputes on weekly/monthly bars resampled from daily OHLCV (the recommendation itself stays a daily-bar backtest). |
 | 5 | Trade (UC-5) | BUY 10 MSFT, MARKET → *Place order*. | Status BASKETED, cash reserved immediately so a second order cannot spend it. Oversized order → REJECTED with `INSUFFICIENT_CASH`. LIMIT far below market → PENDING; *Cancel* releases the reserve. |
 | 6 | Baskets (UC-7) | Switch investor to **Demo Bob**, buy 5 MSFT MARKET. Back to Alice, open Baskets. | Both orders in one basket, same ticker and side, filled at one shared quote at the cutoff. `Run trading cycle now` forces the cutoff. A basket with one investor is processed individually. |
 | 7 | Hedge (UC-6) | Tickers `KO, XOM, NEE, AAPL`, window 1 year → *Optimize*, then execute $10,000. | Long-only min-variance weights (≥ 0, sum 100 %), expected volatility vs equal weight, all legs fill together or none. *Unwind* closes them together. |
@@ -44,12 +44,18 @@ Checklist right before you start:
 ## Numbers from a reference run
 
 - 43 tickers, ~216,000 cached daily bars (20 years), 52 Jasmine specs.
-- AAPL, 2 years, LOW: Bollinger reversion, check WEEKLY, 9 windows, median +16.0 %,
-  worst window +2.5 %, worst drawdown −25.9 %, 7.3 trades/window.
-- KO / XOM / NEE / AAPL, 1 year: weights 28.9 / 20.3 / 25.9 / 24.9 %,
-  expected volatility 12.91 % vs 12.99 % equal weight.
+- AAPL, 2 years, LOW: **Buy & hold (baseline)**, check DAILY, 9 windows, median +57.6 %,
+  worst window +10.9 %, worst drawdown −38.4 %, 1.0 trades/window.
+  MACD signal-line (monthly) is a very close second (score 0.27 vs 0.29, drawdown −25.4 %),
+  so say that if someone asks why the simplest rule wins — the score trades median Sharpe
+  against worst drawdown, and buy & hold simply earned more over these windows.
+- KO / XOM / NEE / AAPL, 1 year: weights 28.8 / 20.3 / 25.8 / 25.1 %,
+  expected volatility 12.85 % vs 12.92 % equal weight.
 - Report #1 example: $100 cash and two $80 limit buys → first PENDING with $80 reserved,
   second REJECTED. Reproduced by the `orders` specs.
+
+These move as new bars arrive (the backtest re-runs over the whole cached history), so quote
+them as "around" rather than exact. Re-check with `npm run refresh` the morning of the demo.
 
 ## Timing
 
