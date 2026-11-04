@@ -23,7 +23,7 @@ PRICE_SOURCE=synthetic npm run demo   # synthetic bars are always labelled "synt
 
 Checklist right before you start:
 
-- [ ] `npm test` → 52 specs, 0 failures
+- [ ] `npm test` → 60 specs, 0 failures
 - [ ] `curl -s localhost:3000/api/investors` returns Demo Alice and Demo Bob
 - [ ] Dashboard shows 5 KPI cards, an allocation chart and the equity line (Chart.js is vendored, no CDN)
 - [ ] Browser zoom at 100 %, window at least 1280 px wide
@@ -40,10 +40,11 @@ Checklist right before you start:
 | 6 | Baskets (UC-7) | Switch investor to **Demo Bob**, buy 5 MSFT MARKET. Back to Alice, open Baskets. | Both orders in one basket, same ticker and side, filled at one shared quote at the cutoff. `Run trading cycle now` forces the cutoff. A basket with one investor is processed individually. |
 | 7 | Hedge (UC-6) | Tickers `KO, XOM, NEE, AAPL`, window 1 year → *Optimize*, then execute $10,000. | Long-only min-variance weights (≥ 0, sum 100 %), expected volatility vs equal weight, all legs fill together or none. *Unwind* closes them together. |
 | 8 | Console (LOG) | Scroll the feed. | Every UC above printed its result; this page mirrors the server stdout. |
+| 9 | *Optional* Strategy → News context | Only if `TAVILY_API_KEY` is set: re-analyse `AAPL` and scroll below the charts. | Headlines from a search API, cached 6 h. Say plainly that it is context only — nothing here changes a quote, a fill or a backtest score — and that the app runs identically with the panel off. |
 
 ## Numbers from a reference run
 
-- 43 tickers, ~216,000 cached daily bars (20 years), 52 Jasmine specs.
+- 43 tickers, ~216,000 cached daily bars (20 years), 60 Jasmine specs.
 - AAPL, 2 years, LOW: **Buy & hold (baseline)**, check DAILY, 9 windows, median +57.6 %,
   worst window +10.9 %, worst drawdown −38.4 %, 1.0 trades/window.
   MACD signal-line (monthly) is a very close second (score 0.27 vs 0.29, drawdown −25.4 %),
@@ -72,6 +73,9 @@ them as "around" rather than exact. Re-check with `npm run refresh` the morning 
 |---|---|
 | Orders rejected with `STALE` / `NO_DATA` | `npm run refresh`, or `QUOTE_MAX_AGE_DAYS=30 npm run demo` |
 | No internet | `PRICE_SOURCE=synthetic npm run demo` (bars labelled synthetic) |
+| Yahoo rate-limited | the app retries on the `query2` mirror automatically; `npm run refresh` afterwards |
+| News panel missing | expected unless `TAVILY_API_KEY` is set — it is optional and off by default |
+| Headlines show "unavailable (Tavily HTTP 401)" | the key is wrong or expired; the rest of the app is unaffected |
 | Messed-up state mid-demo | `npm run demo:reset` and restart |
 | Port 3000 busy | `PORT=3001 npm run demo` |
 | Suggestions slow | run once before the demo so the history is cached |
@@ -82,6 +86,8 @@ them as "around" rather than exact. Re-check with `npm run refresh` the morning 
   columns; porting means replacing `src/db.js`. Money is stored as integer cents.
 - **Providers:** Yahoo Finance chart API (no key) for history and quotes. Report #1 left the
   provider to be confirmed.
-- **News / LLM headline context** (Section 5, optional) is not implemented.
+- **News / LLM headline context** (Section 5, optional) is implemented but off by default: set
+  `TAVILY_API_KEY` to show a headline panel on the strategy page. It is context only and never
+  feeds a quote, a fill or a backtest.
 - **Returns:** split-adjusted prices, no dividends, no transaction costs.
 - **Hedge scope:** long-only minimum variance; no short selling, as decided in the report.

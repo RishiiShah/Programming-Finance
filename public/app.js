@@ -11,6 +11,7 @@ const state = {
   timers: [],
   prefill: null,
   chartInterval: 'DAILY',
+  newsEnabled: false,
 };
 
 // Daily bars are dense, so show fewer years; weekly/monthly bars need a longer window.
@@ -431,6 +432,12 @@ function renderStrategy(rec, ch) {
       <div class="chart-box"><canvas id="priceChart"></canvas></div>
       <div class="chart-box short"><canvas id="rsiChart"></canvas></div>
     </section>
+    ${state.newsEnabled ? `
+    <section class="card" style="margin-top:16px">
+      <h2>News context</h2>
+      <p class="note" style="margin:0 0 10px">Recent headlines from a search API. Context only — headlines never affect quotes, fills or backtest scores.</p>
+      <div id="newsBody" class="muted"><span class="spinner"></span>Loading headlines…</div>
+    </section>` : ''}
     <section class="card" style="margin-top:16px">
       <h2>All rule sets and schedules, ranked</h2>
       <div class="table-wrap"><table>
@@ -484,6 +491,44 @@ function renderStrategy(rec, ch) {
       toast(err.message, true);
     }
   });
+
+  loadNews(rec.ticker);
+}
+
+// Headlines are fetched after the page renders, so a slow search API never delays the
+// strategy analysis. Without a key the card is not rendered at all.
+const hostOf = (url) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+
+async function loadNews(ticker) {
+  if (!$('#newsBody')) return;
+  try {
+    const n = await api(`/stocks/${encodeURIComponent(ticker)}/news`);
+    const el = $('#newsBody');
+    if (!el) return; // navigated away while the request was in flight
+    if (!n.items?.length) {
+      el.className = 'muted';
+      el.textContent = n.reason ? `Headlines unavailable (${n.reason}).` : 'No recent headlines.';
+      return;
+    }
+    el.className = '';
+    el.innerHTML = `<ul class="news-list">${n.items.map((it) => `<li>
+      <a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">${esc(it.title)}</a>
+      <div class="muted" style="font-size:12px">${esc(hostOf(it.url))}${it.publishedAt ? ' · ' + esc(String(it.publishedAt).slice(0, 10)) : ''}</div>
+      ${it.snippet ? `<p>${esc(it.snippet)}</p>` : ''}
+    </li>`).join('')}</ul>`;
+  } catch (err) {
+    const el = $('#newsBody');
+    if (el) {
+      el.className = 'muted';
+      el.textContent = `Headlines unavailable (${err.message}).`;
+    }
+  }
 }
 
 views.trade = async () => {
@@ -530,7 +575,7 @@ views.trade = async () => {
     $('#quoteBox').innerHTML = '<span class="spinner"></span>Loading quote…';
     try {
       const qt = await api(`/stocks/${encodeURIComponent(t)}/quote`);
-      $('#quoteBox').innerHTML = `<strong>${esc(qt.ticker)}</strong> ${esc(qt.company_name)} · ${usd(qt.price)} ${pill(qt.status)} <span class="muted">as of ${qt.asOf ? new Date(qt.asOf).toLocaleString() : '—'}${qt.source === 'synthetic' ? ' · synthetic' : ''}</span>`;
+      $('#quoteBox').innerHTML = `<strong>${esc(qt.ticker)}</strong> ${esc(qt.company_name)} · ${usd(qt.price)} ${pill(qt.status)} <span class="muted">as of ${qt.asOf ? new Date(qt.asOf).toLocaleString() : '—'}${qt.source ? ' · ' + esc(qt.source) : ''}</span>`;
       if (!form.limitPrice.value && qt.price) form.limitPrice.value = qt.price.toFixed(2);
     } catch (err) {
       $('#quoteBox').innerHTML = `<span class="neg">${esc(err.message)}</span>`;
@@ -725,4 +770,10 @@ async function render() {
 
 window.addEventListener('hashchange', render);
 await loadInvestors();
+// News context is optional: only offer it when the server has a search API key.
+try {
+  state.newsEnabled = (await api('/news/status')).enabled;
+} catch {
+  state.newsEnabled = false;
+}
 render();

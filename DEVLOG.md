@@ -17,6 +17,8 @@ Report #1 asks the team to record prompts, bugs, fixes, code versions and test r
 | 2026-11-03 | Basket accounting audit | `rejectOrder` deleted a basket membership but left `basket.total_quantity` at the old value, so the Baskets page overstated a pooled order after a member was rejected at cutoff | Decrement `total_quantity` before removing the member; covered by the existing "rejects members that can no longer afford the fill" spec. |
 | 2026-11-03 | Dashboard freshness line | A STALE quote blocks fills, but nothing on screen said how old the prices were | Dashboard now prints "n/m quotes OK · oldest Nh · source" from `quoteAsOf` and the new `dataSources` field, plus a Refresh button. |
 | 2026-11-03 | Spec coverage for valuation and quotes | Valuation, reserved vs available cash, unpriced holdings, snapshot ordering/throttling and bar resampling had no specs | Added `spec/portfolio.spec.js`, `spec/stock.spec.js` and a basket-accounting regression spec (22 specs). Suite is now 52 specs, 0 failures. |
+| 2026-11-03 | Data-source review ("can Google search or Tavily help?") | Stooq — the obvious keyless backup for prices — now sits behind a JavaScript proof-of-work bot check, so it cannot be a silent fallback; and the optional news context from Report #1 §5 was still unimplemented | Added a Yahoo mirror fallback (`query2`) and exposed the quote `source` everywhere, so live vs synthetic is never ambiguous. Added the optional news panel behind `TAVILY_API_KEY`: `src/services/news.js`, `news_item` table, `GET /api/stocks/:ticker/news`, 6 h cache, hourly pruning, and a console line. Headlines are display-only — no path from news to a quote, fill or score. |
+| 2026-11-03 | News feature safety review | A third-party API in the request path could slow or break the demo | The panel is fetched *after* the strategy page renders (never blocking it), is not rendered at all without a key, falls back to the cached headlines on error, and reports the reason inline. `spec/news.spec.js` covers no-key, success, cache TTL, malformed results, HTTP 429 with and without cache, and "never writes to orders/holdings". Suite is now 60 specs, 0 failures. |
 
 ## Independently derived expected results (spec/)
 
@@ -29,7 +31,8 @@ Report #1 asks the team to record prompts, bugs, fixes, code versions and test r
 
 ## Open items
 
-- Confirm data provider and rate limits with the team (Yahoo used for now).
+- Confirm data provider and rate limits with the team (Yahoo used for now, with the `query2` mirror as backup).
 - Decide whether to port storage to MySQL for the final submission.
-- Optional news/LLM headline context (Section 5) not started.
+- News context is implemented but off by default; it needs a `TAVILY_API_KEY` to show anything, and the
+  report only lists it as optional.
 - Equity history is per-session (no backfill from historical bars), so a fresh database starts with one point.

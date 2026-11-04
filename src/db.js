@@ -133,6 +133,21 @@ CREATE TABLE IF NOT EXISTS portfolio_snapshot (
   PRIMARY KEY (portfolio_id, at)
 );
 
+-- News context (Report #1, Section 5, optional): headlines fetched from a search API,
+-- cached so the UI and the demo never depend on the network. Display-only: news never
+-- influences quotes, fills, backtests or scores.
+CREATE TABLE IF NOT EXISTS news_item (
+  ticker        TEXT NOT NULL,
+  position      INTEGER NOT NULL,
+  fetched_at    TEXT NOT NULL,
+  title         TEXT NOT NULL,
+  url           TEXT NOT NULL,
+  published_at  TEXT,
+  snippet       TEXT,
+  score         REAL,
+  PRIMARY KEY (ticker, position)
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_portfolio ON orders(portfolio_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 `;

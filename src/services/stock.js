@@ -25,10 +25,10 @@ function ensureStockRow(ticker, name, sector) {
   );
 }
 
-async function fetchYahoo(ticker) {
+async function fetchYahooHost(ticker, host) {
   const period2 = Math.floor(Date.now() / 1000);
   const period1 = period2 - HISTORY_YEARS * 365 * 86400;
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?period1=${period1}&period2=${period2}&interval=1d`;
+  const url = `https://${host}/v8/finance/chart/${encodeURIComponent(ticker)}?period1=${period1}&period2=${period2}&interval=1d`;
   const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(`Yahoo HTTP ${res.status}`);
   const json = await res.json();
@@ -47,6 +47,24 @@ async function fetchYahoo(ticker) {
     lastPrice: r.meta.regularMarketPrice ?? bars.at(-1)?.close,
     lastQuoteAt: new Date((r.meta.regularMarketTime ?? period2) * 1000).toISOString(),
   };
+}
+
+// Yahoo exposes the same chart API on two hosts; when one is rate-limited or blocked the
+// other usually still answers. Trying both is the cheapest way to survive a flaky demo.
+const YAHOO_HOSTS = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
+
+async function fetchYahoo(ticker) {
+  const errors = [];
+  for (const host of YAHOO_HOSTS) {
+    try {
+      const data = await fetchYahooHost(ticker, host);
+      if (host !== YAHOO_HOSTS[0]) log(`History for ${ticker} came from the ${host} mirror`);
+      return data;
+    } catch (err) {
+      errors.push(`${host}: ${err.message}`);
+    }
+  }
+  throw new Error(errors.join(' | '));
 }
 
 // Deterministic geometric Brownian motion per ticker, so the app works offline and
@@ -163,17 +181,18 @@ export function resample(daily, interval = 'DAILY') {
   return out;
 }
 
-// Returns { status: OK | STALE | NO_DATA, price, asOf }. Orders never fill unless status is OK.
+// Returns { status: OK | STALE | NO_DATA, price, asOf, source }. Orders never fill unless status is OK.
 export function getQuote(rawTicker, now = new Date()) {
   const ticker = normalizeTicker(rawTicker);
-  const s = q.get('SELECT last_price, last_quote_at FROM stock WHERE ticker = ?', ticker);
-  if (!s || s.last_price == null || !s.last_quote_at) return { ticker, status: 'NO_DATA', price: null, asOf: null };
+  const s = q.get('SELECT last_price, last_quote_at, source FROM stock WHERE ticker = ?', ticker);
+  if (!s || s.last_price == null || !s.last_quote_at) return { ticker, status: 'NO_DATA', price: null, asOf: null, source: s?.source ?? null };
   const ageDays = (now.getTime() - Date.parse(s.last_quote_at)) / DAY_MS;
   return {
     ticker,
     status: ageDays > stockConfig.quoteMaxAgeDays ? 'STALE' : 'OK',
     price: s.last_price,
     asOf: s.last_quote_at,
+    source: s.source,
   };
 }
 

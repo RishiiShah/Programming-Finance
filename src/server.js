@@ -12,6 +12,7 @@ import * as hedges from './services/hedge.js';
 import { listBaskets, basketConfig } from './services/basket.js';
 import { recommend } from './services/strategy.js';
 import { INDICATORS } from './services/indicators.js';
+import * as news from './services/news.js';
 import { runCycle, startEngine } from './services/engine.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -85,6 +86,10 @@ export function createApp() {
       signals,
     });
   });
+
+  // News context (optional, Section 5). Off unless TAVILY_API_KEY is set; display-only.
+  api.get('/news/status', (req, res) => res.json({ enabled: Boolean(news.newsConfig.apiKey), ttlHours: news.newsConfig.ttlMs / 3_600_000 }));
+  api.get('/stocks/:ticker/news', async (req, res) => res.json(await news.getNews(req.params.ticker, { force: req.query.force === '1' })));
 
   // UC-4 Strategy advice
   api.get('/strategy/:ticker', async (req, res) => {

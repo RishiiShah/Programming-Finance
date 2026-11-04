@@ -119,6 +119,12 @@ button:disabled { opacity: 0.5; cursor: progress; }
   .table-wrap.tight th, .table-wrap.tight td { padding-left: 5px; padding-right: 5px; }
 }
 @media (max-width: 1300px) { .col-narrow { display: none; } }
+
+.news-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.news-list li { border-left: 2px solid var(--line); padding-left: 12px; }
+.news-list a { color: var(--accent); font-weight: 500; text-decoration: none; }
+.news-list a:hover { text-decoration: underline; }
+.news-list p { margin: 4px 0 0; font-size: 13px; color: var(--ink-2); }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; font-weight: 500; color: var(--ink-3); font-size: 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 td { padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }

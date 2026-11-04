@@ -11,7 +11,7 @@ npm run demo:reset       # wipe the local DB, cache 20y of prices for 43 stocks 
 npm run demo             # http://localhost:3000 with a 15s basket window
 npm start                # normal run (45s basket window)
 npm run refresh          # re-download quotes if the cached ones have gone STALE
-npm test                 # 52 Jasmine specs
+npm test                 # 60 Jasmine specs
 ```
 
 `DEMO.md` is the presentation runbook: one step per use case, expected numbers, timings,
@@ -19,7 +19,8 @@ and what to do if the network or a quote fails.
 
 Environment options: `PORT` (3000), `PRICE_SOURCE` (`yahoo` | `synthetic`),
 `QUOTE_MAX_AGE_DAYS` (5), `BASKET_WINDOW_SEC` (45), `MARKET_BUY_BUFFER` (0.02),
-`DB_FILE` (`data/papertrade.db`).
+`DB_FILE` (`data/papertrade.db`), and for the optional news panel `TAVILY_API_KEY`,
+`NEWS_TTL_HOURS` (6), `NEWS_MAX_ITEMS` (5).
 
 Stack: Node ≥ 22.5, Express 5, `node:sqlite`, plain ES-module front end, Chart.js 4.4.1
 vendored in `public/vendor/` so the UI works offline. No build step.
@@ -46,8 +47,10 @@ Every outcome is also printed to the server console (and shown on the Console pa
 - **Storage:** SQLite via Node's built-in `node:sqlite`, so the app runs with no DB server.
   Tables and columns follow the MySQL list in Section 5; money is integer cents.
   Porting to MySQL means swapping `src/db.js`.
-- **Price provider:** Yahoo Finance chart API (daily bars, no key). If it is unreachable,
-  universe stocks fall back to clearly-labelled *synthetic* data.
+- **Price provider:** Yahoo Finance chart API (daily bars, no key), tried on `query1` then the
+  `query2` mirror. If both are unreachable, universe stocks fall back to clearly-labelled
+  *synthetic* data. Every quote reports its `source`, so synthetic prices are never mistaken
+  for market data.
 - **Quote freshness:** a quote older than 5 calendar days is `STALE`; no order fills against it.
 - **Splits/dividends:** Yahoo OHLC is split-adjusted, not dividend-adjusted; returns exclude dividends.
 - **Market buy buffer:** 2 % above the quote is reserved.
@@ -57,6 +60,10 @@ Every outcome is also printed to the server console (and shown on the Console pa
   stored in `portfolio_snapshot` and drawn as the dashboard's equity line. Snapshots are
   display-only — balances always come from `portfolio`/`holding`, never from this table.
   Read it with `GET /api/portfolios/:id/history?limit=300` (oldest first).
+- **News context (optional, Report #1 §5):** with `TAVILY_API_KEY` set, the strategy page shows
+  recent headlines from Tavily, cached in `news_item` for 6 h. Without a key the panel is not
+  rendered at all. Headlines are context only: they never touch quotes, fills, backtests or
+  scores, and the app is fully functional with the feature off.
 
 ## API at a glance
 
@@ -70,5 +77,6 @@ Every outcome is also printed to the server console (and shown on the Console pa
 | `GET` | `/api/strategy/:ticker?horizon=2&risk=LOW` | UC-4 rules, schedule, backtest |
 | `POST` | `/api/orders`, `POST /api/orders/:id/cancel` | UC-5 place / cancel |
 | `POST` | `/api/hedges/optimize`, `/api/hedges`, `/api/hedges/:id/unwind` | UC-6 coupled investment |
+| `GET` | `/api/stocks/:ticker/quote`, `/chart`, `/news` | quote freshness, indicator panel, optional headlines |
 | `GET` | `/api/baskets` | UC-7 pooled orders and their fills |
 | `POST` | `/api/engine/cycle` | force a basket cutoff (used by the demo) |

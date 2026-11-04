@@ -6,6 +6,10 @@ import { getQuote } from './stock.js';
 import { dueBaskets, submitBasket } from './basket.js';
 import { fillOrder } from './orders.js';
 import { snapshotAll } from './portfolio.js';
+import { pruneNews } from './news.js';
+
+const PRUNE_EVERY_MS = 3_600_000;
+let lastPrune = 0;
 
 export function runCycle(now = new Date()) {
   const result = { basketsSubmitted: 0, ordersFilled: 0, ordersWaiting: 0 };
@@ -39,6 +43,11 @@ export function runCycle(now = new Date()) {
   }
   // Keep the equity history moving even when nothing trades (throttled to once a minute).
   snapshotAll(now);
+  // Housekeeping: drop news context older than a month, at most once an hour.
+  if (now.getTime() - lastPrune > PRUNE_EVERY_MS) {
+    lastPrune = now.getTime();
+    pruneNews(30, now);
+  }
   return result;
 }
 
