@@ -199,58 +199,208 @@ views.setup = async () => {
   );
 };
 
-views.dashboard = async () => {
-  if (needPortfolio()) return;
-  const [s, orders, hist] = await Promise.all([
-    api(`/portfolios/${state.portfolioId}?announce=1`),
-    api(`/portfolios/${state.portfolioId}/orders`),
-    api(`/portfolios/${state.portfolioId}/history?limit=300`),
-  ]);
+// Shared dashboard renderers: the 5-second live loop updates these in place instead of
+// re-rendering the whole view, so charts and scroll position survive every tick.
+function quoteSummary(s) {
   const okQuotes = s.holdings.filter((h) => h.quoteStatus === 'OK').length;
   const quoteTimes = s.holdings.map((h) => Date.parse(h.quoteAsOf)).filter(Number.isFinite);
   const oldestH = quoteTimes.length ? Math.max(0, Math.round((Date.now() - Math.min(...quoteTimes)) / 3_600_000)) : null;
-  const dataLine = s.holdings.length
-    ? `${okQuotes}/${s.holdings.length} quotes OK${oldestH != null ? ` · oldest ${oldestH}h` : ''}${s.dataSources.length ? ` · ${s.dataSources.join(' + ')}` : ''}`
-    : 'no positions yet — prices are cached daily bars';
+  if (!s.holdings.length) return 'no positions yet — prices are cached daily bars';
+  const sources = s.dataSources.includes('simulated')
+    ? 'simulated order flow'
+    : s.dataSources.length ? `source ${s.dataSources.join(' + ')}` : 'cached prices';
+  return `${okQuotes}/${s.holdings.length} quotes OK${oldestH != null ? ` · oldest ${oldestH}h` : ''} · ${sources}`;
+}
+
+function holdingsRows(holdings) {
+  return holdings.map((h) => `<tr>
+    <td><strong>${esc(h.ticker)}</strong> <span class="${signCls(h.unrealizedPnl)}">${h.quoteStatus !== 'OK' ? 'UNPRICED / STALE' : h.unrealizedPnl > 0 ? 'WINNER' : h.unrealizedPnl < 0 ? 'LOSER' : 'FLAT'}</span><div class="muted" style="font-size:11px;white-space:normal;max-width:120px">${esc(h.sector ?? '')}</div></td>
+    <td class="num">${h.shares}${h.reservedShares ? ` <span class="muted">(${h.reservedShares} res.)</span>` : ''}</td>
+    <td class="num">${usd(h.avgCost)}</td>
+    <td class="num">${usd(h.lastPrice)}${h.changePct != null ? `<div class="muted ${signCls(h.changePct)}" style="font-size:11px">${pct(h.changePct, 2)}</div>` : ''}</td>
+    <td class="num">${usd(h.marketValue)}</td>
+    <td class="num ${signCls(h.unrealizedPnl)}">${usd(h.unrealizedPnl)}</td>
+    <td>${h.source === 'simulated' ? '<span class="pill SIM">SIM</span>' : pill(h.quoteStatus)}${h.marketState ? `<div class="muted">${esc(h.marketState)}</div>` : ''}</td></tr>`).join('');
+}
+
+function equityLabelFor(hist) {
+  const span = hist.length > 1 ? Date.parse(hist.at(-1).at) - Date.parse(hist[0].at) : 0;
+  return (iso) => {
+    const d = new Date(iso);
+    if (span > 86_400_000) return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const opts = { hour: '2-digit', minute: '2-digit' };
+    if (span <= 600_000) opts.second = '2-digit';
+    return d.toLocaleTimeString([], opts);
+  };
+}
+
+function renderMovers(live) {
+  const el = $('#liveMovers');
+  const meta = $('#liveUpdated');
+  if (!el) return;
+  if (!live?.enabled) {
+    el.innerHTML = '<div class="empty">Market simulation is off. Quotes come from the cached daily close.</div>';
+    if (meta) meta.textContent = 'simulation off';
+    return;
+  }
+  if (meta) meta.textContent = `tick ${(live.tickMs / 1000).toFixed(0)}s · ${live.updatedAt ? new Date(live.updatedAt).toLocaleTimeString() : 'waiting'}`;
+  el.innerHTML = (live.quotes || []).map((q) => `<div class="mover">
+    <div class="t">${esc(q.ticker)}<span class="muted"> ${esc(q.companyName ?? '')}</span></div>
+    <div class="p ${signCls(q.changePct)}">${usd(q.price)} <span>${pct(q.changePct, 2)}</span></div>
+    ${live.source === 'yahoo-live' ? `<div class="muted">${esc(q.marketState)} · ${esc(q.status)} · price as of ${esc(new Date(q.asOf).toLocaleString())}</div>` : ''}
+  </div>`).join('') || '<div class="empty">No simulated quotes yet.</div>';
+}
+
+function dashboardRiskCard(r) {
+  if (!r) return '<section class="card"><h2>Portfolio risk</h2><div class="empty">Risk metrics unavailable.</div></section>';
+  if (!r.available) {
+    return `<section class="card"><h2>Portfolio risk</h2>
+      <p class="note" style="margin-top:0">${esc(r.note ?? 'Risk metrics need more overlapping price history.')}</p>
+      <dl class="facts">
+        <dt>Positions</dt><dd>${r.positions}</dd>
+        <dt>Total equity</dt><dd>${usd(r.totalEquity)}</dd>
+      </dl>
+      <p class="note">Metrics appear once the current holdings share enough daily observations. <a href="#research">Open Research</a> for single-stock analytics.</p>
+    </section>`;
+  }
+  const heatClass = r.heat.warning ? 'neg' : '';
+  return `<section class="card">
+    <h2>Portfolio risk <span class="muted" style="font-size:12px;font-weight:400">vs ${esc(r.benchmark)}</span></h2>
+    <div class="grid kpis risk-kpis">
+      <div class="kpi"><div class="label">Beta</div><div class="value">${num(r.beta)}</div></div>
+      <div class="kpi"><div class="label">Annual volatility</div><div class="value">${r.volatility == null ? '—' : (r.volatility * 100).toFixed(1) + '%'}</div></div>
+      <div class="kpi"><div class="label">Sharpe</div><div class="value">${num(r.sharpe)}</div></div>
+      <div class="kpi"><div class="label">Max drawdown</div><div class="value neg">${pct(r.maxDrawdown)}</div></div>
+    </div>
+    <dl class="facts">
+      <dt>Daily VaR 95%</dt><dd>${pct(r.var95)}</dd>
+      <dt>Daily CVaR 95%</dt><dd>${pct(r.cvar95)}</dd>
+      <dt>Portfolio heat</dt><dd class="${heatClass}">${pct(r.heat.value)}${r.heat.warning ? ' · above warning line' : ''}</dd>
+      <dt>Stress test (${esc(r.benchmark)} −10%)</dt><dd class="neg">${usd(r.stressTest.estimatedLoss)}</dd>
+      <dt>Benchmark return</dt><dd class="${signCls(r.benchmarkReturn)}">${pct(r.benchmarkReturn)}</dd>
+      <dt>Portfolio return (window)</dt><dd class="${signCls(r.portfolioReturn)}">${pct(r.portfolioReturn)}</dd>
+      <dt>Concentration (HHI)</dt><dd>${num(r.concentration.hhi, 3)} · ${num(r.concentration.effectiveN, 1)} effective positions</dd>
+      <dt>Window</dt><dd>${esc(r.from ?? '—')} → ${esc(r.to ?? '—')} · ${r.observations} observations</dd>
+    </dl>
+    ${r.note ? `<p class="note">${esc(r.note)}</p>` : ''}
+    <p class="note" style="margin-bottom:0">Risk is computed from the current holdings marked over common price dates. <a href="#research">Open Research →</a></p>
+  </section>`;
+}
+
+function dashboardRegimeCard(o) {
+  if (!o) return '<section class="card"><h2>Market regime</h2><div class="empty">Market overview unavailable.</div></section>';
+  const label = o.regime.replace('-', ' ');
+  const strongest = o.sectors.slice(0, 3).filter((s) => s.relativeStrength != null);
+  return `<section class="card">
+    <h2>Market regime <span class="muted" style="font-size:12px;font-weight:400">${o.evaluated}/${o.universeSize} evaluated</span></h2>
+    <div class="regime-banner ${esc(o.regime)}">
+      <strong>${esc(label)}</strong>
+      <span>${(o.breadth50 * 100).toFixed(0)}% above SMA 50 · ${(o.breadth200 * 100).toFixed(0)}% above SMA 200</span>
+    </div>
+    <dl class="facts">
+      <dt>Advancers / decliners</dt><dd>${o.advancers} / ${o.decliners}</dd>
+      <dt>Average RSI 14</dt><dd>${num(o.avgRsi, 1)}</dd>
+      <dt>Overbought / oversold</dt><dd>${o.pctRsiOver70 == null ? '—' : (o.pctRsiOver70 * 100).toFixed(0) + '%'} / ${o.pctRsiUnder30 == null ? '—' : (o.pctRsiUnder30 * 100).toFixed(0) + '%'}</dd>
+      <dt>${esc(o.benchmark.ticker)} 3-month return</dt><dd class="${signCls(o.benchmark.return63)}">${pct(o.benchmark.return63)}</dd>
+      <dt>Strongest sectors</dt><dd>${strongest.map((s) => `${esc(s.sector)} <span class="${signCls(s.relativeStrength)}">${pct(s.relativeStrength)}</span>`).join(' · ') || '—'}</dd>
+    </dl>
+    <p class="note" style="margin-bottom:0">Breadth counts the cached universe; sector strength is the sector's 3-month return minus the benchmark's. ${o.skipped.length ? `${o.skipped.length} ticker(s) skipped for insufficient data.` : ''}</p>
+  </section>`;
+}
+
+function updateDashboardKpis(s, hist) {
+  const text = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
+  const clsText = (id, value, cls) => { const el = document.getElementById(id); if (el) { el.textContent = value; el.className = cls; } };
+  text('kpiEquity', usd(s.totalEquity));
+  clsText('kpiReturn', pct(s.totalReturn, 2), `sub ${signCls(s.totalReturn)}`);
+  text('kpiAvailable', usd(s.availableCash));
+  text('kpiReserved', `${usd(s.reservedCash)} reserved`);
+  text('kpiMarketValue', usd(s.marketValue));
+  text('kpiPositions', `${s.holdings.length} positions${s.unpricedHoldings ? ` · ${s.unpricedHoldings} NO_DATA` : ''}`);
+  clsText('kpiUnrealized', usd(s.unrealizedPnl), `value ${signCls(s.unrealizedPnl)}`);
+  clsText('kpiRealized', usd(s.realizedPnl), `value ${signCls(s.realizedPnl)}`);
+  text('kpiQuoteLine', `Prices: ${quoteSummary(s)} · equity history: ${hist.length} point(s)`);
+  text('performanceNotice', s.performance.summary);
+}
+
+function updateDashboardCharts(s, hist) {
+  const eq = state.dash?.equityChart;
+  if (eq) {
+    const label = equityLabelFor(hist);
+    eq.data.labels = hist.map((p) => label(p.at));
+    eq.data.datasets[0].data = hist.map((p) => p.equity);
+    eq.data.datasets[1].data = hist.map(() => s.initialCash);
+    eq.update('none');
+  }
+  const alloc = state.dash?.allocChart;
+  if (alloc) {
+    const palette = ['#1f6f5c', '#3b8ea5', '#c38d2f', '#8a5a9e', '#b4544a', '#5a7d2a', '#2f5d8a', '#a0677c', '#6b7f86', '#9a8a3a'];
+    const labels = ['Cash', ...s.holdings.map((h) => h.ticker)];
+    alloc.data.labels = labels;
+    alloc.data.datasets[0].data = [s.cash, ...s.holdings.map((h) => h.marketValue ?? 0)];
+    alloc.data.datasets[0].backgroundColor = [css('--ink-3'), ...labels.slice(1).map((_, i) => palette[i % palette.length])];
+    alloc.update('none');
+  }
+}
+
+views.dashboard = async () => {
+  if (needPortfolio()) return;
+  const [s, orders, hist, live, portfolioRisk, overview] = await Promise.all([
+    api(`/portfolios/${state.portfolioId}?announce=1`),
+    api(`/portfolios/${state.portfolioId}/orders`),
+    api(`/portfolios/${state.portfolioId}/history?limit=300`),
+    api('/market/live?limit=6').catch(() => ({ enabled: false, quotes: [] })),
+    api(`/portfolios/${state.portfolioId}/risk`).catch(() => null),
+    api('/market/overview').catch(() => null),
+  ]);
+  const dataLine = quoteSummary(s);
   main.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap">
       <div>
         <h1>${esc(s.name)}</h1>
         <p class="lede" style="margin-bottom:8px">${s.horizonYears}-year horizon · started with ${usd(s.initialCash)} · value = cash + Σ shares × latest valid quote.</p>
-        <p class="note" style="margin:0 0 20px">Prices: ${esc(dataLine)} · equity history: ${hist.length} point(s)</p>
+        <p class="note" style="margin:0 0 20px" id="kpiQuoteLine">Prices: ${esc(dataLine)} · equity history: ${hist.length} point(s)</p>
       </div>
       <button class="small ghost" id="dashRefresh">Refresh</button>
     </div>
     <div class="grid kpis">
-      <div class="kpi"><div class="label">Total equity</div><div class="value">${usd(s.totalEquity)}</div><div class="sub ${signCls(s.totalReturn)}">${pct(s.totalReturn, 2)}</div></div>
-      <div class="kpi"><div class="label">Available cash</div><div class="value">${usd(s.availableCash)}</div><div class="sub">${usd(s.reservedCash)} reserved</div></div>
-      <div class="kpi"><div class="label">Market value</div><div class="value">${usd(s.marketValue)}</div><div class="sub">${s.holdings.length} positions${s.unpricedHoldings ? ` · ${s.unpricedHoldings} NO_DATA` : ''}</div></div>
-      <div class="kpi"><div class="label">Unrealized P&amp;L</div><div class="value ${signCls(s.unrealizedPnl)}">${usd(s.unrealizedPnl)}</div></div>
-      <div class="kpi"><div class="label">Realized P&amp;L</div><div class="value ${signCls(s.realizedPnl)}">${usd(s.realizedPnl)}</div></div>
+      <div class="kpi"><div class="label">Total equity</div><div class="value" id="kpiEquity">${usd(s.totalEquity)}</div><div class="sub ${signCls(s.totalReturn)}" id="kpiReturn">${pct(s.totalReturn, 2)}</div></div>
+      <div class="kpi"><div class="label">Available cash</div><div class="value" id="kpiAvailable">${usd(s.availableCash)}</div><div class="sub" id="kpiReserved">${usd(s.reservedCash)} reserved</div></div>
+      <div class="kpi"><div class="label">Market value</div><div class="value" id="kpiMarketValue">${usd(s.marketValue)}</div><div class="sub" id="kpiPositions">${s.holdings.length} positions${s.unpricedHoldings ? ` · ${s.unpricedHoldings} NO_DATA` : ''}</div></div>
+      <div class="kpi"><div class="label">Unrealized P&amp;L</div><div class="value ${signCls(s.unrealizedPnl)}" id="kpiUnrealized">${usd(s.unrealizedPnl)}</div></div>
+      <div class="kpi"><div class="label">Realized P&amp;L</div><div class="value ${signCls(s.realizedPnl)}" id="kpiRealized">${usd(s.realizedPnl)}</div></div>
+    </div>
+    <section class="card live-card" style="margin-bottom:16px">
+      <div class="live-head">
+        <h2 style="margin:0"><span class="live-dot"></span> ${live.source === 'yahoo-live' ? 'External market quotes' : 'Live simulated market'}</h2>
+        <span class="muted mono" id="liveUpdated">initializing…</span>
+      </div>
+      <p class="note" style="margin:6px 0 12px">${live.source === 'yahoo-live' ? 'Yahoo snapshots refresh at most once per minute per ticker. Free quotes may be delayed. CLOSED means the displayed price is from the last regular session; its timestamp is shown below.' : 'Quotes move with simulated market noise and order flow. Historical daily bars remain unchanged.'}</p>
+      <div class="movers" id="liveMovers"></div>
+    </section>
+    <section class="card" style="margin-bottom:16px"><h2>Portfolio performance update</h2>
+      <p id="performanceNotice" role="status" aria-live="polite">${esc(s.performance.summary)}</p>
+      <p class="note">Updates while Dashboard is open. Winners and losers use unrealized gain or loss since purchase; overall performance includes realized gains and losses.</p>
+    </section>
+    <div class="grid two" style="margin-bottom:16px">
+      ${dashboardRiskCard(portfolioRisk)}
+      ${dashboardRegimeCard(overview)}
     </div>
     <section class="card" style="margin-bottom:16px">
       <h2>Equity since inception</h2>
-      ${hist.length > 1
-        ? '<div class="chart-box short" style="height:220px"><canvas id="equityChart"></canvas></div>'
-        : `<div class="empty">Recorded on creation, after each trade and once a minute — ${hist.length} point so far. Place an order to start the line.</div>`}
+      <div class="chart-box short" style="height:220px"><canvas id="equityChart"></canvas></div>
+      ${hist.length > 1 ? '' : '<p class="note">One point so far — the line starts moving after the next market tick or trade.</p>'}
     </section>
     <div class="grid split">
       <section class="card">
         <h2>Holdings</h2>
         ${s.holdings.length ? `<div class="table-wrap"><table>
           <thead><tr><th>Ticker</th><th class="num">Shares</th><th class="num">Avg cost</th><th class="num">Last</th><th class="num">Value</th><th class="num">Unrealized</th><th>Quote</th></tr></thead>
-          <tbody>${s.holdings.map((h) => `<tr>
-            <td><strong>${esc(h.ticker)}</strong><div class="muted" style="font-size:11px;white-space:normal;max-width:120px">${esc(h.sector ?? '')}</div></td>
-            <td class="num">${h.shares}${h.reservedShares ? ` <span class="muted">(${h.reservedShares} res.)</span>` : ''}</td>
-            <td class="num">${usd(h.avgCost)}</td><td class="num">${usd(h.lastPrice)}</td><td class="num">${usd(h.marketValue)}</td>
-            <td class="num ${signCls(h.unrealizedPnl)}">${usd(h.unrealizedPnl)}</td><td>${pill(h.quoteStatus)}</td></tr>`).join('')}
-          </tbody></table></div>` : '<div class="empty">No positions yet. Try <a href="#suggestions">Suggestions</a> or <a href="#trade">Trade</a>.</div>'}
+          <tbody id="holdingsBody">${holdingsRows(s.holdings)}</tbody></table></div>` : '<div class="empty">No positions yet. Try <a href="#suggestions">Suggestions</a> or <a href="#trade">Trade</a>.</div>'}
       </section>
       <section class="card">
         <h2>Allocation</h2>
-        ${s.holdings.length
-          ? '<div class="chart-box"><canvas id="allocChart"></canvas></div>'
-          : '<div class="empty">Allocation appears once the portfolio holds positions.</div>'}
+        <div class="chart-box"><canvas id="allocChart"></canvas></div>
       </section>
     </div>
     <section class="card" style="margin-top:16px">
@@ -258,12 +408,13 @@ views.dashboard = async () => {
       ${ordersTable(orders.slice(0, 10), false)}
     </section>`;
 
+  state.dash = { equityChart: null, allocChart: null };
   const canvas = $('#allocChart');
   if (canvas) {
     const palette = ['#1f6f5c', '#3b8ea5', '#c38d2f', '#8a5a9e', '#b4544a', '#5a7d2a', '#2f5d8a', '#a0677c', '#6b7f86', '#9a8a3a'];
     const labels = ['Cash', ...s.holdings.map((h) => h.ticker)];
     const data = [s.cash, ...s.holdings.map((h) => h.marketValue ?? 0)];
-    chart(canvas, {
+    state.dash.allocChart = chart(canvas, {
       type: 'doughnut',
       data: { labels, datasets: [{ data, backgroundColor: [css('--ink-3'), ...labels.slice(1).map((_, i) => palette[i % palette.length])], borderColor: css('--surface'), borderWidth: 2 }] },
       options: { responsive: true, maintainAspectRatio: false, animation: false, plugins: { legend: { position: 'right', labels: { color: css('--ink-2'), boxWidth: 12 } }, tooltip: { callbacks: { label: (c) => `${c.label}: ${usd(c.parsed)}` } } } },
@@ -272,16 +423,8 @@ views.dashboard = async () => {
 
   const eq = $('#equityChart');
   if (eq) {
-    // Show clock times for a same-day session, dates once the history spans more than a day.
-    const span = hist.length > 1 ? Date.parse(hist.at(-1).at) - Date.parse(hist[0].at) : 0;
-    const label = (iso) => {
-      const d = new Date(iso);
-      if (span > 86_400_000) return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-      const opts = { hour: '2-digit', minute: '2-digit' };
-      if (span <= 600_000) opts.second = '2-digit';
-      return d.toLocaleTimeString([], opts);
-    };
-    chart(eq, {
+    const label = equityLabelFor(hist);
+    state.dash.equityChart = chart(eq, {
       type: 'line',
       data: {
         labels: hist.map((p) => label(p.at)),
@@ -299,7 +442,39 @@ views.dashboard = async () => {
       }),
     });
   }
+
+  renderMovers(live);
+  let lastNotice = s.performance.summary;
+  let lastNoticeAt = Date.now();
   $('#dashRefresh').addEventListener('click', () => render());
+
+  // Live mark-to-market: update KPIs, holdings, charts and movers in place every 5 seconds
+  // without rebuilding the view (so charts and scroll position survive).
+  async function liveTick() {
+    if (!state.dash) return;
+    if (location.hash && location.hash !== '#dashboard') return;
+    try {
+      const [next, nextHist, nextLive] = await Promise.all([
+        api(`/portfolios/${state.portfolioId}`),
+        api(`/portfolios/${state.portfolioId}/history?limit=300`),
+        api('/market/live?limit=6'),
+      ]);
+      if (!state.dash) return; // navigated away while the request was in flight
+      updateDashboardKpis(next, nextHist);
+      if (next.performance.summary !== lastNotice && Date.now() - lastNoticeAt >= 60_000) {
+        toast(next.performance.summary);
+        lastNotice = next.performance.summary;
+        lastNoticeAt = Date.now();
+      }
+      const tbody = $('#holdingsBody');
+      if (tbody) tbody.innerHTML = holdingsRows(next.holdings);
+      updateDashboardCharts(next, nextHist);
+      renderMovers(nextLive);
+    } catch {
+      // A transient failure should not break the page; the next tick retries.
+    }
+  }
+  state.timers.push(setInterval(liveTick, 5000));
 };
 
 function ordersTable(orders, withCancel) {
@@ -347,7 +522,7 @@ views.suggestions = async () => {
           <td class="num neg">${pct(s.worstDrawdown)}</td><td class="num">${num(s.score)}</td><td>${pill(s.currentSignal)}</td><td class="num col-narrow">${usd(s.lastPrice)}</td>
           <td><button class="small ghost" data-advise="${esc(s.ticker)}">Advice</button> <button class="small" data-trade="${esc(s.ticker)}">Trade</button></td>
         </tr>`).join('')}</tbody></table></div>
-        <p class="note">Sector cap ${r.sectorCap} per sector · ${r.suggestions[0]?.windowCount ?? 0} historical windows per stock · ${r.suggestions.some((s) => s.source === 'synthetic') ? 'Some stocks use SYNTHETIC data (provider unreachable).' : 'Data source: Yahoo Finance daily bars.'} Simulated comparison, not a prediction.</p></section>`;
+        <p class="note">Sector cap ${r.sectorCap} per sector · ${r.costBps} bps execution cost per side · ${r.suggestions[0]?.windowCount ?? 0} historical windows per stock · ${r.suggestions.some((s) => s.source === 'synthetic') ? 'Some stocks use SYNTHETIC data (provider unreachable).' : 'Data source: Yahoo Finance daily bars.'} Simulated comparison, not a prediction.</p></section>`;
       wireJump();
     });
   });
@@ -363,9 +538,12 @@ views.strategy = async () => {
   const inv = currentInvestor();
   const ticker = state.prefill?.ticker || 'AAPL';
   state.prefill = null;
+  const config = await api('/strategy/config');
+  const includeCosts = state.backtestCostsEnabled ?? config.costBps > 0;
+  const costBps = state.backtestCostBps ?? (config.costBps || 10);
   main.innerHTML = `
     <h1>Strategy advisor</h1>
-    <p class="lede">Backtests five rule sets across daily, weekly and monthly check schedules (13 combinations) over every non-overlapping horizon-length window in up to 20 years of history. Signals use only data available at each decision and execute at the next open.</p>
+    <p class="lede">Ranks eight rule sets across daily, weekly and monthly check schedules (22 combinations) over non-overlapping horizon-length windows. Signals execute at the next open. <a href="#simulation">Historical simulation</a> adds position sizing, stops and a trade ledger.</p>
     <form class="inline" id="stratForm">
       <label class="field">Ticker<input name="ticker" value="${esc(ticker)}" required style="width:110px;text-transform:uppercase" /></label>
       <label class="field">Horizon
@@ -374,21 +552,29 @@ views.strategy = async () => {
       <label class="field">Risk tolerance
         <select name="risk">${['LOW', 'MEDIUM', 'HIGH'].map((l) => `<option ${l === (inv?.risk_tolerance ?? 'MEDIUM') ? 'selected' : ''}>${l}</option>`).join('')}</select>
       </label>
+      <label class="field">Execution costs<select name="costMode"><option value="off" ${!includeCosts ? 'selected' : ''}>Exclude costs</option><option value="on" ${includeCosts ? 'selected' : ''}>Include costs</option></select></label>
+      <label class="field">Basis points per side<input name="costBps" type="number" min="0" max="1000" step="0.1" value="${costBps}" ${!includeCosts ? 'disabled' : ''} required style="width:130px" /></label>
       <button>Analyze</button>
     </form>
     <div id="stratOut" style="margin-top:16px"></div>`;
 
   const run = (btn) => {
     const f = Object.fromEntries(new FormData($('#stratForm')));
+    state.backtestCostsEnabled = f.costMode === 'on';
+    state.backtestCostBps = Number($('#stratForm').elements.costBps.value);
+    const selectedCost = state.backtestCostsEnabled ? state.backtestCostBps : 0;
     return busy(btn, async () => {
       const [rec, ch] = await Promise.all([
-        api(`/strategy/${encodeURIComponent(f.ticker)}?horizon=${f.horizon}&risk=${f.risk}`),
+        api(`/strategy/${encodeURIComponent(f.ticker)}?horizon=${f.horizon}&risk=${f.risk}&costBps=${selectedCost}`),
         api(`/stocks/${encodeURIComponent(f.ticker)}/chart?years=${chartYears()}&interval=${state.chartInterval}`),
       ]);
       renderStrategy(rec, ch);
     });
   };
   $('#stratForm').addEventListener('submit', (e) => { e.preventDefault(); run(e.submitter); });
+  $('#stratForm').elements.costMode.addEventListener('change', (e) => {
+    $('#stratForm').elements.costBps.disabled = e.target.value !== 'on';
+  });
   run($('#stratForm button'));
 };
 
@@ -412,6 +598,8 @@ function renderStrategy(rec, ch) {
           <dt>Worst drawdown</dt><dd class="neg">${pct(s.worstDrawdown)}</dd>
           <dt>Median Sharpe</dt><dd>${num(s.medianSharpe)}</dd>
           <dt>Avg trades / window</dt><dd>${num(s.avgTrades, 1)}</dd>
+          <dt>Execution cost per side</dt><dd>${rec.costBps} bps (${(rec.costBps / 100).toFixed(2)}%)</dd>
+          <dt>Average costs / initial capital</dt><dd>${pct(s.avgCostPaid, 2)}</dd>
         </dl>
         ${rec.source === 'synthetic' ? '<p class="note"><strong>Synthetic data</strong> — the price provider was unreachable.</p>' : ''}
       </section>
@@ -420,6 +608,16 @@ function renderStrategy(rec, ch) {
         <div class="chart-box short" style="height:250px"><canvas id="winChart"></canvas></div>
       </section>
     </div>
+    ${rec.costComparison ? `<section class="card" style="margin-top:16px">
+      <h2>Effect of execution costs</h2>
+      <dl class="facts">
+        <dt>Selected rule without costs</dt><dd>${pct(rec.costComparison.sameRuleZeroCost.summary.medianReturn, 2)} median return</dd>
+        <dt>Selected rule with costs</dt><dd>${pct(s.medianReturn, 2)} median return</dd>
+        <dt>Change in median return</dt><dd class="${signCls(s.medianReturn - rec.costComparison.sameRuleZeroCost.summary.medianReturn)}">${((s.medianReturn - rec.costComparison.sameRuleZeroCost.summary.medianReturn) * 100).toFixed(2)} percentage points</dd>
+        <dt>Best rule without costs</dt><dd>${esc(rec.costComparison.zeroCostBest.name)} · ${esc(rec.costComparison.zeroCostBest.frequency)}</dd>
+      </dl>
+      <p class="note">Costs apply to each executed buy and sell. Open positions are marked at the last close; no final sale or exit cost is assumed. Signals and next-open timing stay the same.</p>
+    </section>` : ''}
     <section class="card" style="margin-top:16px">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
         <h2 style="margin:0">${esc(rec.ticker)} · ${esc(ch.stock.company_name)} — last ${chartYears()} years</h2>
@@ -450,15 +648,18 @@ function renderStrategy(rec, ch) {
           <td class="num">${num(r.summary.medianSharpe)}</td><td class="num neg">${pct(r.summary.worstDrawdown)}</td>
           <td class="num">${num(r.summary.avgTrades, 1)}</td><td class="num">${num(r.score)}</td><td>${pill(rec.currentSignals[r.strategy])}</td>
         </tr>`).join('')}</tbody></table></div>
-      <p class="note">Score = median Sharpe + penalty × worst drawdown (penalty 2.0 LOW, 1.0 MEDIUM, 0.5 HIGH). No transaction costs. Results are a simulated comparison, not a forecast.</p>
+      <p class="note">Score = median Sharpe + penalty × worst drawdown (penalty 2.0 LOW, 1.0 MEDIUM, 0.5 HIGH). Results include ${rec.costBps} bps per executed side, representing combined fees and slippage. Taxes and dividends are excluded.</p>
     </section>`;
 
   const pos = css('--pos');
   const neg = css('--neg');
   chart($('#winChart'), {
     type: 'bar',
-    data: { labels: b.windows.map((w) => w.from.slice(0, 4) + '–' + w.to.slice(2, 4)), datasets: [{ label: 'Window return', data: b.windows.map((w) => w.totalReturn * 100), backgroundColor: b.windows.map((w) => (w.totalReturn >= 0 ? pos : neg)) }] },
-    options: baseChartOptions({ plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => `${c.parsed.y.toFixed(1)}%` } } } }),
+    data: { labels: b.windows.map((w) => w.from.slice(0, 4) + '–' + w.to.slice(2, 4)), datasets: [
+      { label: `${rec.costBps} bps per side`, data: b.windows.map((w) => w.totalReturn * 100), backgroundColor: b.windows.map((w) => (w.totalReturn >= 0 ? pos : neg)) },
+      ...(rec.costComparison ? [{ label: 'Same rule without costs', data: rec.costComparison.sameRuleZeroCost.windows.map(w => w.totalReturn * 100), backgroundColor: '#8a5a9e' }] : []),
+    ] },
+    options: baseChartOptions({ plugins: { legend: { display: Boolean(rec.costComparison) }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${c.parsed.y.toFixed(1)}%` } } } }),
   });
   const ds = (label, data, color, extra = {}) => ({ label, data, borderColor: color, backgroundColor: color, pointRadius: 0, borderWidth: 1.5, spanGaps: true, ...extra });
   chart($('#priceChart'), {
@@ -531,13 +732,436 @@ async function loadNews(ticker) {
   }
 }
 
+function factChips(ids, facts) {
+  const map = new Map((facts || []).map((f) => [f.id, f]));
+  return (ids || [])
+    .map((id) => {
+      const f = map.get(id);
+      if (!f) return '';
+      const tip = [f.section, f.source, f.asOf].filter(Boolean).join(' · ');
+      return `<span class="fact-chip" title="${esc(tip)}">${esc(f.label)} <strong>${esc(f.formatted)}</strong></span>`;
+    })
+    .join(' ');
+}
+
+function briefPanel(b) {
+  if (!b) return '<section class="card" id="briefPanel"><h2>Analyst brief</h2><div class="empty">Brief unavailable.</div></section>';
+  if (!b.available) {
+    return `<section class="card" id="briefPanel"><h2>Analyst brief</h2>
+      <p class="note" style="margin-top:0">The brief is turned off on this server${b.reason ? ` (${esc(b.reason)})` : ''}. The computed facts and charts on this page are unaffected.</p>
+      <p class="note">Set AI_MODE=template for the offline deterministic brief, or AI_MODE=llm with a key for the narrated version.</p>
+    </section>`;
+  }
+  const llm = b.mode === 'llm';
+  const modeBadge = llm ? '<span class="pill OK">LLM</span>' : '<span class="pill PENDING">TEMPLATE</span>';
+  const verifyBadge = llm
+    ? b.verified ? '<span class="pill OK">verified</span>' : '<span class="pill STALE">partial verification</span>'
+    : '<span class="pill PENDING">deterministic</span>';
+  const insight = (x) => `<li><p>${esc(x.text)}</p><div class="fact-chips">${factChips(x.factIds, b.facts)}</div></li>`;
+  return `<section class="card brief" id="briefPanel">
+    <div class="brief-head">
+      <h2 style="margin:0">Analyst brief</h2>
+      <div>${modeBadge} ${verifyBadge}</div>
+    </div>
+    <p class="note" style="margin:4px 0 12px">${esc(b.generatedAt ? new Date(b.generatedAt).toLocaleString() : '')}${b.cached ? ' · cached' : ''} · prompt ${esc(b.promptVersion ?? '—')}</p>
+    <h3 class="brief-headline">${esc(b.brief.headline)}</h3>
+    <p class="brief-summary">${esc(b.brief.summary)}</p>
+    ${b.fallbackReason ? `<p class="note warn-note">${esc(b.fallbackReason)}</p>` : ''}
+    <h4>What the data shows</h4>
+    <ul class="brief-list">${b.brief.insights.map(insight).join('')}</ul>
+    <h4>Risks and limits</h4>
+    <ul class="brief-list risks">${b.brief.risks.map(insight).join('')}</ul>
+    ${b.brief.dataCaveats?.length ? `<h4>Data caveats</h4><ul class="caveats">${b.brief.dataCaveats.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
+    <details class="facts-used">
+      <summary>Facts used (${b.facts?.length ?? 0})</summary>
+      <div class="table-wrap"><table>
+        <thead><tr><th>ID</th><th>Section</th><th>Label</th><th>Value</th><th>As of</th><th>Source</th></tr></thead>
+        <tbody>${(b.facts ?? []).map((f) => `<tr><td class="mono">${esc(f.id)}</td><td>${esc(f.section)}</td><td>${esc(f.label)}</td><td class="num">${esc(f.formatted)}</td><td class="muted">${esc(f.asOf ?? '—')}</td><td class="muted">${esc(f.source ?? 'computed')}</td></tr>`).join('')}</tbody>
+      </table></div>
+    </details>
+    <div class="brief-foot">
+      <button class="small ghost" id="briefRefresh">Regenerate</button>
+      <span class="muted mono" style="font-size:11px">facts ${esc((b.factsHash ?? '').slice(0, 8))} · ${b.facts?.length ?? 0} items</span>
+    </div>
+    <p class="note" style="margin-bottom:0">${esc(b.disclaimer ?? 'Generated from computed data. Not investment advice.')} Headlines, when present, are context only and never affect orders, fills, quotes or scores.</p>
+  </section>`;
+}
+
+function briefPlaceholder(kind, text) {
+  const body = kind === 'prompt'
+    ? '<button class="small" id="briefLoad">Generate brief</button>'
+    : kind === 'loading'
+      ? '<span class="muted"><span class="spinner"></span>Generating the grounded brief…</span>'
+      : '';
+  return `<section class="card brief" id="briefPanel"><h2>Analyst brief</h2><p class="note" style="margin:6px 0 12px">${esc(text)}</p>${body}</section>`;
+}
+
+function briefQuery(a, params) {
+  return `horizon=${params.horizon}&risk=${params.risk}${params.portfolioId ? `&portfolioId=${params.portfolioId}` : ''}`;
+}
+
+function renderBrief(b, a, params) {
+  const panel = $('#briefPanel');
+  if (!panel) return;
+  panel.outerHTML = briefPanel(b);
+  wireBriefActions(a, params);
+}
+
+function wireBriefActions(a, params) {
+  const load = $('#briefLoad');
+  if (load) {
+    load.addEventListener('click', () => busy(load, async () => {
+      const panel = $('#briefPanel');
+      if (panel) panel.outerHTML = briefPlaceholder('loading', 'Generating the grounded brief…');
+      const b = await api(`/stocks/${encodeURIComponent(a.ticker)}/brief?${briefQuery(a, params)}&force=1`);
+      renderBrief(b, a, params);
+    }));
+  }
+  const refresh = $('#briefRefresh');
+  if (refresh) {
+    refresh.addEventListener('click', () => busy(refresh, async () => {
+      const panel = $('#briefPanel');
+      if (panel) panel.outerHTML = briefPlaceholder('loading', 'Regenerating the grounded brief…');
+      const b = await api(`/stocks/${encodeURIComponent(a.ticker)}/brief?${briefQuery(a, params)}&force=1`);
+      renderBrief(b, a, params);
+    }));
+  }
+}
+
+async function loadBrief(a, params) {
+  try {
+    const b = await api(`/stocks/${encodeURIComponent(a.ticker)}/brief?${briefQuery(a, params)}`);
+    renderBrief(b, a, params);
+  } catch (err) {
+    const panel = $('#briefPanel');
+    if (panel) panel.outerHTML = `<section class="card brief" id="briefPanel"><h2>Analyst brief</h2><p class="note neg" style="margin-top:0">Brief unavailable: ${esc(err.message)}</p><p class="note">Analytics and charts on this page are unaffected.</p></section>`;
+  }
+}
+
+function sectorStressResult(s) {
+  return `<div role="status" aria-live="polite">
+    ${!s.available ? `<p class="note">${s.missingTickers.length ? `Missing quotes: ${esc(s.missingTickers.join(', '))}. Portfolio scenario totals are unavailable.` : `Stale quotes: ${esc(s.staleTickers.join(', '))}. Scenario values are estimates using those quotes.`}</p>` : ''}
+    <dl class="facts">
+      <dt>Estimated gain / loss</dt><dd class="${signCls(s.estimatedPnl)}">${usd(s.estimatedPnl)}</dd>
+      <dt>Change in equity</dt><dd class="${signCls(s.changePctEquity)}">${pct(s.changePctEquity, 2)}</dd>
+      <dt>Projected equity</dt><dd>${usd(s.projectedEquity)}</dd>
+      <dt>Cash unchanged</dt><dd>${usd(s.cash)}</dd>
+    </dl>
+    ${s.positions.length ? `<div class="table-wrap"><table><thead><tr><th>Stock</th><th class="num">Sector shock</th><th class="num">Gain / loss</th><th class="num">Projected value</th></tr></thead><tbody>${s.positions.map(p => `<tr><td>${esc(p.ticker)}</td><td class="num">${pct(p.shock)}</td><td class="num ${signCls(p.estimatedPnl)}">${usd(p.estimatedPnl)}</td><td class="num">${usd(p.projectedValue)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Cash-only portfolio: sector price shocks have no effect.</p>'}
+  </div>`;
+}
+
+function sectorStressPanel(s) {
+  if (!s) return '';
+  const sectors = [...new Set(s.positions.map(p => p.sector))].sort();
+  return `<section class="card"><h2>Sector price scenario</h2>
+    <p class="note">Set a percentage price change for each held sector. Example: -20 means a 20% decline. This scenario is separate from the benchmark-beta stress test.</p>
+    <form id="sectorStressForm" class="stack">
+      ${sectors.map((sector, i) => `<label class="field">${esc(sector)} shock (%)<input type="number" name="sector${i}" data-sector="${esc(sector)}" min="-100" max="100" step="0.1" value="0" required /></label>`).join('')}
+      <div><button>Calculate scenario</button></div>
+    </form>
+    <div id="sectorStressResult" style="margin-top:12px">${sectorStressResult(s)}</div>
+    <p class="note">Direct price changes only; no estimated correlations or second-order effects. Scenario calculations never place trades.</p>
+  </section>`;
+}
+
+function wireSectorStress(portfolioId) {
+  const form = $('#sectorStressForm');
+  if (!form) return;
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const sectorShocks = Object.fromEntries([...form.querySelectorAll('[data-sector]')].map(input => [input.dataset.sector, Number(input.value) / 100]));
+    busy(e.submitter, async () => {
+      const scenario = await api(`/portfolios/${portfolioId}/stress`, { method: 'POST', body: { sectorShocks } });
+      const output = $('#sectorStressResult');
+      if (output) output.innerHTML = sectorStressResult(scenario);
+    });
+  });
+}
+
+function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
+  if (!$('#researchOut')) return;
+  state.charts.forEach((c) => c.destroy());
+  state.charts = [];
+  const c = a.signals.composite;
+  const q = a.quote;
+  const sourceBadge = a.underlyingSource === 'synthetic'
+    ? '<span class="pill STALE">SYNTHETIC</span>'
+    : a.source === 'simulated'
+      ? '<span class="pill SIM">SIM</span>'
+      : pill(q.status);
+  const metric = (label, value) => `<dt>${esc(label)}</dt><dd>${value}</dd>`;
+  const levelRows = (arr) => (arr.length ? arr.map((v) => usd(v)).join(' · ') : '—');
+  const components = c.components.map((x) => `
+    <div class="component">
+      <div class="component-head"><span>${esc(x.name)}</span><span class="${signCls(x.value)}">${(x.value * 100).toFixed(0)}</span></div>
+      <div class="component-track"><div class="component-fill ${signCls(x.value)}" style="width:${Math.min(100, Math.abs(x.value) * 100)}%"></div></div>
+      <div class="muted" style="font-size:11px">weight ${(x.weight * 100).toFixed(0)}% · contribution ${x.contribution.toFixed(0)}</div>
+    </div>`).join('');
+  const alignment = a.alignment === 'BULLISH'
+    ? 'aligned bullish'
+    : a.alignment === 'BEARISH'
+      ? 'aligned bearish'
+      : 'mixed';
+  const mtfRows = Object.entries(a.multiTimeframe).map(([tf, v]) => `<tr>
+    <td class="mono">${tf}</td><td>${pill(v.trend)}</td><td class="num">${num(v.rsi, 1)}</td>
+    <td class="num ${signCls(v.macdHist)}">${num(v.macdHist, 3)}</td><td class="num">${v.bars}</td></tr>`).join('');
+  const relativeRows = a.relative.available
+    ? `<dl class="facts">
+        <dt>Benchmark</dt><dd>${esc(a.relative.bench)}</dd>
+        <dt>Relative strength 3m / 6m / 1y</dt><dd>${pct(a.relative.rs63)} / ${pct(a.relative.rs126)} / ${pct(a.relative.rs252)}</dd>
+        <dt>Beta</dt><dd>${num(a.relative.beta)}</dd>
+        <dt>Annualized alpha</dt><dd class="${signCls(a.relative.alpha)}">${pct(a.relative.alpha)}</dd>
+        <dt>Correlation</dt><dd>${num(a.relative.correlation)}</dd>
+      </dl>`
+    : '<p class="note" style="margin-top:0">The benchmark could not be loaded, so beta, alpha and relative strength are blank rather than estimated.</p>';
+  const caveats = a.quality.caveats.length
+    ? `<ul class="caveats">${a.quality.caveats.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
+    : '<p class="note" style="margin:0">No data-quality caveats for this run.</p>';
+  const scoreLeft = ((Math.max(-100, Math.min(100, c.score)) + 100) / 2).toFixed(1);
+
+  const portfolioRiskCard = !portfolioRisk
+    ? '<section class="card"><h2>Portfolio risk</h2><p class="note" style="margin-top:0">Select a portfolio to see portfolio-level risk, sector weights and the correlation matrix.</p></section>'
+    : !portfolioRisk.available
+      ? `<section class="card"><h2>Portfolio risk</h2><p class="note" style="margin-top:0">${esc(portfolioRisk.note ?? 'Not enough overlapping observations for portfolio risk metrics.')}</p></section>`
+      : `<section class="card"><h2>Portfolio risk <span class="muted" style="font-size:12px;font-weight:400">vs ${esc(portfolioRisk.benchmark)}</span></h2>
+          <dl class="facts tight-facts">
+            ${metric('Beta', num(portfolioRisk.beta))}
+            ${metric('Annualized volatility', pct(portfolioRisk.volatility))}
+            ${metric('Sortino', num(portfolioRisk.sortino))}
+            ${metric('Calmar', num(portfolioRisk.calmar))}
+            ${metric('Maximum drawdown', pct(portfolioRisk.maxDrawdown))}
+            ${metric('Daily VaR 95% / CVaR 95%', `${pct(portfolioRisk.var95)} / ${pct(portfolioRisk.cvar95)}`)}
+            ${metric('Portfolio heat', `${pct(portfolioRisk.heat.value)}${portfolioRisk.heat.warning ? ' · above warning line' : ''}`)}
+            ${metric('Concentration (HHI)', `${num(portfolioRisk.concentration.hhi, 3)} · ${num(portfolioRisk.concentration.effectiveN, 1)} effective positions`)}
+            ${metric('Benchmark return', pct(portfolioRisk.benchmarkReturn))}
+            ${metric('Portfolio return', pct(portfolioRisk.portfolioReturn))}
+            ${metric('Stress test', `${pct(portfolioRisk.stressTest.spyShock)} × beta → ${usd(portfolioRisk.stressTest.estimatedLoss)}`)}
+          </dl>
+          ${portfolioRisk.sectorWeights.length ? `<h4>Sector weights</h4><div class="table-wrap"><table><thead><tr><th>Sector</th><th class="num">Value</th><th class="num">Weight</th></tr></thead><tbody>${portfolioRisk.sectorWeights.map((s) => `<tr><td>${esc(s.sector)}</td><td class="num">${usd(s.marketValue)}</td><td class="num">${pct(s.weight)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+          ${portfolioRisk.correlation.tickers.length > 1 ? `<h4>Correlation matrix</h4><div class="table-wrap"><table class="corr-table"><thead><tr><th></th>${portfolioRisk.correlation.tickers.map((t) => `<th>${esc(t)}</th>`).join('')}</tr></thead><tbody>${portfolioRisk.correlation.tickers.map((t, i) => `<tr><th>${esc(t)}</th>${portfolioRisk.correlation.matrix[i].map((v) => {
+            const shade = v == null ? 0 : Math.round(Math.abs(v) * 32);
+            const color = v == null ? 'transparent' : v >= 0 ? `rgba(31,111,92,${shade / 100})` : `rgba(180,56,47,${shade / 100})`;
+            return `<td class="num" style="background:${color}">${v == null ? '—' : v.toFixed(2)}</td>`;
+          }).join('')}</tr>`).join('')}</tbody></table></div>` : ''}
+          <p class="note">Correlation cells shade green for positive and red for negative. Risk is measured over ${portfolioRisk.observations} overlapping daily returns.</p>
+        </section>`;
+
+  $('#researchOut').innerHTML = `
+    <div class="grid kpis research-kpis">
+      <div class="kpi"><div class="label">Composite</div><div class="value ${signCls(c.score)}">${c.score.toFixed(0)}</div><div class="sub">${esc(c.label)} · ${esc(c.setup)}</div></div>
+      <div class="kpi"><div class="label">RSI 14</div><div class="value">${num(a.indicators.rsi14, 1)}</div><div class="sub">${a.indicators.rsi14 == null ? '—' : a.indicators.rsi14 < 30 ? 'oversold' : a.indicators.rsi14 > 70 ? 'overbought' : 'neutral'}</div></div>
+      <div class="kpi"><div class="label">ADX 14</div><div class="value">${num(a.indicators.adx14, 1)}</div><div class="sub">+DI ${num(a.indicators.plusDI, 1)} / −DI ${num(a.indicators.minusDI, 1)}</div></div>
+      <div class="kpi"><div class="label">ATR %</div><div class="value">${pct(a.indicators.atrPct)}</div><div class="sub">${usd(a.indicators.atr14)} per bar</div></div>
+      <div class="kpi"><div class="label">Beta</div><div class="value">${num(a.relative.beta)}</div><div class="sub">vs ${esc(a.relative.bench)}</div></div>
+      <div class="kpi"><div class="label">6-month relative</div><div class="value ${signCls(a.relative.rs126)}">${pct(a.relative.rs126)}</div><div class="sub">vs ${esc(a.relative.bench)}</div></div>
+      <div class="kpi"><div class="label">Daily VaR 95%</div><div class="value">${pct(a.risk.var95)}</div><div class="sub">CVaR ${pct(a.risk.cvar95)}</div></div>
+      <div class="kpi"><div class="label">52-week range</div><div class="value" style="font-size:15px">${usd(a.indicators.low52w)} – ${usd(a.indicators.high52w)}</div><div class="sub">${pct(a.levels.pctFromHigh52w)} from high</div></div>
+    </div>
+    <div class="grid split">
+      <div class="stack">
+        <section class="card">
+          <div class="research-head">
+            <div>
+              <h2 style="margin:0">${esc(a.ticker)} · ${esc(a.companyName ?? '')}</h2>
+              <p class="note" style="margin:2px 0 0">${esc(a.sector ?? 'Unknown')} · ${a.bars} bars · ${esc(a.historyFrom)} → ${esc(a.historyTo)} · source ${esc(a.source ?? 'cached')} · as of ${esc(a.asOf ?? '—')}</p>
+            </div>
+            <div class="research-quote">${usd(q.price)} <span class="${signCls(q.changePct)}">${pct(q.changePct, 2)}</span> ${sourceBadge}</div>
+          </div>
+          <div class="score-row">
+            <div class="score-big ${signCls(c.score)}">${c.score.toFixed(0)}</div>
+            <div class="score-meta">
+              <div>${pill(c.label)} <span class="muted">·</span> <strong>${esc(c.setup)}</strong></div>
+              <div class="confidence-label muted">Component agreement ${(c.confidence * 100).toFixed(0)}%</div>
+              <div class="confidence-track"><div class="confidence-fill" style="width:${(c.confidence * 100).toFixed(0)}%"></div></div>
+            </div>
+          </div>
+          <div class="score-track-wrap">
+            <div class="score-track"><div class="score-zero"></div><div class="score-marker" style="left:${scoreLeft}%"></div></div>
+            <div class="score-scale muted"><span>−100</span><span>0</span><span>+100</span></div>
+          </div>
+          <p class="note" style="margin-bottom:0">Composite score blends trend, momentum, mean reversion and volume. It describes the current setup; it is not a forecast.</p>
+        </section>
+        <div class="grid two">
+          <section class="card"><h2>Score components</h2><div class="components">${components}</div></section>
+          <section class="card"><h2>Indicators</h2>
+            <dl class="facts tight-facts">
+              ${metric('SMA 50', usd(a.indicators.sma50))}
+              ${metric('SMA 200', usd(a.indicators.sma200))}
+              ${metric('EMA 20', usd(a.indicators.ema20))}
+              ${metric('RSI 14', num(a.indicators.rsi14, 1))}
+              ${metric('MACD hist', num(a.indicators.macdHist, 3))}
+              ${metric('ATR 14', `${usd(a.indicators.atr14)} · ${pct(a.indicators.atrPct)}`)}
+              ${metric('ADX 14', `${num(a.indicators.adx14, 1)} (+DI ${num(a.indicators.plusDI, 1)} / −DI ${num(a.indicators.minusDI, 1)})`)}
+              ${metric('Stochastic %K / %D', `${num(a.indicators.stochK, 1)} / ${num(a.indicators.stochD, 1)}`)}
+              ${metric('ROC 20', pct(a.indicators.roc20 == null ? null : a.indicators.roc20 / 100))}
+              ${metric('VWAP 20', usd(a.indicators.vwap20))}
+              ${metric('Bollinger width', num(a.indicators.bbWidth, 3))}
+              ${metric('Donchian 20', `${usd(a.indicators.donchianLow20)} – ${usd(a.indicators.donchianHigh20)}`)}
+              ${metric('52-week range', `${usd(a.indicators.low52w)} – ${usd(a.indicators.high52w)}`)}
+              ${metric('OBV slope', num(a.indicators.obvSlope, 0))}
+            </dl>
+          </section>
+        </div>
+        <div class="grid two">
+          <section class="card"><h2>Levels and position sizing</h2>
+            <dl class="facts tight-facts">
+              ${metric('Support', levelRows(a.levels.support))}
+              ${metric('Resistance', levelRows(a.levels.resistance))}
+              ${metric('ATR stop (2 × ATR)', usd(a.levels.atrStop))}
+              ${metric('Risk per share', usd(a.levels.riskPerShare))}
+              ${metric('Reward-to-risk', num(a.levels.rewardRisk))}
+              ${metric('Risk per trade', pct(a.levels.riskPerTradePct))}
+              ${metric('Suggested shares', a.levels.suggestedShares == null ? '—' : a.levels.suggestedShares.toLocaleString('en-US'))}
+            </dl>
+            <p class="note">${a.levels.suggestedShares == null ? 'Select a portfolio to size a position against its current equity.' : `Sized from ${usd(a.levels.equity)} equity and the ATR-based stop.`} Reward-to-risk uses the nearest resistance.</p>
+          </section>
+          <section class="card"><h2>Stock risk</h2>
+            <dl class="facts tight-facts">
+              ${metric('20-day volatility', pct(a.risk.vol20))}
+              ${metric('1-year volatility', pct(a.risk.vol252))}
+              ${metric('1-year max drawdown', pct(a.risk.maxDrawdown1y))}
+              ${metric('Daily VaR 95%', pct(a.risk.var95))}
+              ${metric('Daily CVaR 95%', pct(a.risk.cvar95))}
+              ${metric('From 52-week high', pct(a.levels.pctFromHigh52w))}
+              ${metric('From 52-week low', pct(a.levels.pctFromLow52w))}
+            </dl>
+            <p class="note">Positive VaR and CVaR figures are loss fractions; drawdown is shown as a negative return.</p>
+          </section>
+        </div>
+        <section class="card"><h2>Relative to ${esc(a.relative.bench)}</h2>${relativeRows}</section>
+        ${portfolioRiskCard}
+        ${sectorStressPanel(sectorScenario)}
+      </div>
+      <div>${briefPlaceholder('loading', 'Analytics are ready. The grounded brief loads separately.')}</div>
+    </div>
+    <section class="card" style="margin-top:16px">
+      <h2>${esc(a.ticker)} price with trader overlays</h2>
+      <div class="chart-box"><canvas id="researchPriceChart"></canvas></div>
+      <div class="grid two" style="margin-top:12px">
+        <div class="chart-box short"><canvas id="researchRsiChart"></canvas></div>
+        <div class="chart-box short"><canvas id="researchMacdChart"></canvas></div>
+        <div class="chart-box short"><canvas id="researchStochChart"></canvas></div>
+        <div class="chart-box short"><canvas id="researchObvChart"></canvas></div>
+        <div class="chart-box short"><canvas id="researchAdxChart"></canvas></div>
+      </div>
+    </section>
+    <div class="grid two" style="margin-top:16px">
+      <section class="card"><h2>Multi-timeframe view</h2>
+        <p class="note" style="margin-top:0">Trend alignment: <strong>${esc(alignment)}</strong>.</p>
+        <div class="table-wrap"><table><thead><tr><th>Timeframe</th><th>Trend</th><th class="num">RSI</th><th class="num">MACD hist</th><th class="num">Bars</th></tr></thead><tbody>${mtfRows}</tbody></table></div>
+        <p class="note">Resampled from the same daily history. Weekly and monthly views use fewer bars, so long averages may still be warming up.</p>
+      </section>
+      <section class="card"><h2>Simple signals</h2>
+        <div class="signal-grid">${Object.entries(a.signals.simple).map(([k, s]) => `<div><span class="muted">${esc(k)}</span> ${pill(s)}</div>`).join('')}</div>
+        <h2 style="margin-top:16px">Data quality</h2>${caveats}
+      </section>
+    </div>`;
+
+  const ds = (label, data, color, extra = {}) => ({ label, data, borderColor: color, backgroundColor: color, pointRadius: 0, borderWidth: 1.5, spanGaps: true, ...extra });
+  chart($('#researchPriceChart'), {
+    type: 'line',
+    data: {
+      labels: chartData.dates,
+      datasets: [
+        ds('Close', chartData.close, css('--ink'), { borderWidth: 2 }),
+        ds('SMA 50', chartData.sma50, '#3b8ea5'),
+        ds('SMA 200', chartData.sma200, '#c38d2f'),
+        ds('Bollinger upper', chartData.bbUpper, css('--line'), { borderDash: [3, 3], borderWidth: 1 }),
+        ds('Bollinger lower', chartData.bbLower, css('--line'), { borderDash: [3, 3], borderWidth: 1 }),
+        ds('Donchian high', chartData.donchianHigh, '#8a5a9e', { borderDash: [4, 3], borderWidth: 1 }),
+        ds('Donchian low', chartData.donchianLow, '#8a5a9e', { borderDash: [4, 3], borderWidth: 1 }),
+        ds('VWAP 20', chartData.vwap, '#b4544a', { borderDash: [2, 2], borderWidth: 1 }),
+      ],
+    },
+    options: baseChartOptions(),
+  });
+  chart($('#researchRsiChart'), {
+    type: 'line',
+    data: { labels: chartData.dates, datasets: [ds('RSI 14', chartData.rsi, '#8a5a9e')] },
+    options: baseChartOptions({ scales: { x: { display: false }, y: { min: 0, max: 100, ticks: { stepSize: 30, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
+  });
+  chart($('#researchMacdChart'), {
+    type: 'bar',
+    data: { labels: chartData.dates, datasets: [{ label: 'MACD hist', data: chartData.macdHist, backgroundColor: chartData.macdHist.map((v) => (v == null ? 'transparent' : v >= 0 ? css('--pos') : css('--neg'))) }] },
+    options: baseChartOptions({ plugins: { legend: { display: false } } }),
+  });
+  chart($('#researchStochChart'), {
+    type: 'line',
+    data: { labels: chartData.dates, datasets: [ds('%K', chartData.stochK, '#3b8ea5'), ds('%D', chartData.stochD, '#c38d2f')] },
+    options: baseChartOptions({ scales: { x: { display: false }, y: { min: 0, max: 100, ticks: { stepSize: 25, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
+  });
+  chart($('#researchObvChart'), {
+    type: 'line',
+    data: { labels: chartData.dates, datasets: [ds('OBV', chartData.obv, '#b4544a', { fill: true, backgroundColor: css('--sell-bg') })] },
+    options: baseChartOptions({ plugins: { legend: { display: false } } }),
+  });
+  chart($('#researchAdxChart'), {
+    type: 'line',
+    data: { labels: chartData.dates, datasets: [ds('ADX', chartData.adx, '#8a5a9e'), ds('+DI', chartData.plusDI, css('--pos')), ds('−DI', chartData.minusDI, css('--neg'))] },
+    options: baseChartOptions(),
+  });
+  wireSectorStress(params.portfolioId);
+}
+
+views.research = async () => {
+  const p = currentPortfolio();
+  const inv = currentInvestor();
+  const ticker = state.prefill?.ticker || state.researchTicker || 'AAPL';
+  state.prefill = null;
+  main.innerHTML = `
+    <h1>Research</h1>
+    <p class="lede">Trader-grade analytics and a grounded analyst brief. The application computes every number; the brief only narrates the facts shown beside it. Headlines, when present, are context only and never reach orders, fills, quotes or scores.</p>
+    <form class="inline" id="researchForm">
+      <label class="field">Ticker<input name="ticker" value="${esc(ticker)}" required style="width:110px;text-transform:uppercase" /></label>
+      <label class="field">Horizon
+        <select name="horizon">${[1, 2, 5].map((h) => `<option value="${h}" ${h === (p?.horizon_years ?? 1) ? 'selected' : ''}>${h} year${h > 1 ? 's' : ''}</option>`).join('')}</select>
+      </label>
+      <label class="field">Risk tolerance
+        <select name="risk">${['LOW', 'MEDIUM', 'HIGH'].map((l) => `<option ${l === (inv?.risk_tolerance ?? 'MEDIUM') ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      </label>
+      <button>Analyze</button>
+    </form>
+    <div id="researchOut" style="margin-top:16px"><div class="empty">Loading analytics…</div></div>`;
+
+  const run = (btn) => busy(btn, async () => {
+    const f = Object.fromEntries(new FormData($('#researchForm')));
+    const t = String(f.ticker || '').trim().toUpperCase();
+    if (!t) throw new Error('Enter a ticker');
+    const params = { horizon: Number(f.horizon), risk: f.risk, portfolioId: state.portfolioId || null };
+    const query = briefQuery({ ticker: t }, params);
+    const [a, chartData, pr, ai, sectorScenario] = await Promise.all([
+      api(`/stocks/${encodeURIComponent(t)}/analytics?${query}`),
+      api(`/stocks/${encodeURIComponent(t)}/chart?years=${chartYears()}&interval=DAILY`),
+      params.portfolioId
+        ? api(`/portfolios/${params.portfolioId}/risk`).catch(() => null)
+        : Promise.resolve(null),
+      api('/ai/status').catch(() => ({ mode: 'template' })),
+      params.portfolioId
+        ? api(`/portfolios/${params.portfolioId}/stress`, { method: 'POST', body: { sectorShocks: {} } })
+        : Promise.resolve(null),
+    ]);
+    state.researchTicker = t;
+    renderResearch(a, chartData, params, pr, sectorScenario);
+    if (ai.mode === 'llm') {
+      const panel = $('#briefPanel');
+      if (panel) panel.outerHTML = briefPlaceholder('prompt', 'LLM mode is configured. Generate the brief on demand; the analytics above are already complete.');
+      wireBriefActions(a, params);
+    } else {
+      await loadBrief(a, params);
+    }
+  });
+  $('#researchForm').addEventListener('submit', (e) => { e.preventDefault(); run(e.submitter); });
+  await run($('#researchForm button'));
+};
+
 views.trade = async () => {
   if (needPortfolio()) return;
   const pre = state.prefill || {};
   state.prefill = null;
   main.innerHTML = `
     <h1>Trade</h1>
-    <p class="lede">Place simulated orders (UC-5). Placing an order reserves cash or shares so pending orders can't double-spend. MARKET orders join a cross-investor basket for the cutoff window; LIMIT orders fill when the quote reaches the limit.</p>
+    <p class="lede">Virtually buy or sell shares; no real trade is sent. In external-quote mode, MARKET orders fill at the latest valid provider price. Offline demo mode pools MARKET orders into baskets. LIMIT orders wait until a valid quote reaches the limit.</p>
     <div class="grid two">
       <section class="card">
         <h2>New order</h2>
@@ -569,19 +1193,29 @@ views.trade = async () => {
   const form = $('#orderForm');
   form.type.addEventListener('change', () => ($('#limitField').hidden = form.type.value !== 'LIMIT'));
   let quoteTimer;
+  let quoteBusy = false;
   const showQuote = async () => {
     const t = form.ticker.value.trim();
-    if (!t) return;
+    if (!t || quoteBusy) return;
+    quoteBusy = true;
     $('#quoteBox').innerHTML = '<span class="spinner"></span>Loading quote…';
     try {
       const qt = await api(`/stocks/${encodeURIComponent(t)}/quote`);
-      $('#quoteBox').innerHTML = `<strong>${esc(qt.ticker)}</strong> ${esc(qt.company_name)} · ${usd(qt.price)} ${pill(qt.status)} <span class="muted">as of ${qt.asOf ? new Date(qt.asOf).toLocaleString() : '—'}${qt.source ? ' · ' + esc(qt.source) : ''}</span>`;
+      const sim = qt.source === 'simulated';
+      const range = qt.dayLow != null && qt.dayHigh != null ? ` · day ${usd(qt.dayLow)}–${usd(qt.dayHigh)}` : '';
+      $('#quoteBox').innerHTML = `<strong>${esc(qt.ticker)}</strong> ${esc(qt.company_name)} · <strong>${usd(qt.price)}</strong> ` +
+        `${sim ? '<span class="pill SIM">SIM</span>' : pill(qt.status)} ` +
+        `${qt.changePct != null ? `<span class="${signCls(qt.changePct)}">${pct(qt.changePct, 2)}</span> ` : ''}` +
+        `<span class="muted">as of ${qt.asOf ? new Date(qt.asOf).toLocaleString() : '—'}${sim ? ` · simulated from ${esc(qt.underlyingSource ?? 'cached close')}${range}` : qt.source ? ' · ' + esc(qt.source) : ''}${qt.marketState ? ` · ${esc(qt.marketState)} · ${esc(qt.note)}` : ''}</span>`;
       if (!form.limitPrice.value && qt.price) form.limitPrice.value = qt.price.toFixed(2);
     } catch (err) {
       $('#quoteBox').innerHTML = `<span class="neg">${esc(err.message)}</span>`;
+    } finally {
+      quoteBusy = false;
     }
   };
   form.ticker.addEventListener('input', () => { clearTimeout(quoteTimer); quoteTimer = setTimeout(showQuote, 500); });
+  state.timers.push(setInterval(() => { if (form.ticker.value.trim()) showQuote(); }, 5000));
   if (pre.ticker) showQuote();
 
   form.addEventListener('submit', (e) => {
@@ -736,6 +1370,83 @@ views.baskets = async () => {
   state.timers.push(setInterval(refresh, 2000));
 };
 
+views.simulation = async () => {
+  const config = await api('/simulations/strategies');
+  main.innerHTML = `<h1>Historical trading simulation</h1>
+    <p class="lede">Replay a chosen trading algorithm against cached daily OHLC prices. Each run uses an isolated cash account with whole shares, execution costs and protective exits.</p>
+    <form id="simulationForm" class="stack">
+      <div class="inline" style="display:flex;gap:10px;flex-wrap:wrap">
+        <label class="field">Ticker<input name="ticker" value="AAPL" required style="width:100px" /></label>
+        <label class="field">Algorithm<select name="strategy">${config.strategies.map(s => `<option value="${esc(s.key)}" ${s.key === 'EMA_TREND' ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+        <label class="field">Signal cadence<select name="frequency">${config.frequencies.map(f => `<option>${esc(f)}</option>`).join('')}</select></label>
+        <label class="field">Starting cash ($)<input type="number" name="initialCash" value="100000" min="1" max="1000000000" step="0.01" required /></label>
+      </div>
+      <div class="inline" style="display:flex;gap:10px;flex-wrap:wrap">
+        <label class="field">Maximum allocation (%)<input type="number" name="allocationPct" value="25" min="0.1" max="100" step="0.1" required /></label>
+        <label class="field">Planned risk per entry (%)<input type="number" name="riskPct" value="1" min="0.01" max="10" step="0.01" required /></label>
+        <label class="field">Stop distance (ATR)<input type="number" name="stopAtr" value="2" min="0.1" max="10" step="0.1" required /></label>
+        <label class="field">Profit target (risk multiple; 0 = off)<input type="number" name="takeProfitR" value="3" min="0" max="20" step="0.1" required /></label>
+        <label class="field">Trailing stop<select name="trailingStop"><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
+        <label class="field">Execution costs (bps per side)<input type="number" name="costBps" value="${config.costBps || 10}" min="0" max="1000" step="0.1" required /></label>
+      </div>
+      <div class="inline" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <label class="field">From (blank = latest 252 bars)<input type="date" name="from" /></label>
+        <label class="field">Through<input type="date" name="to" /></label>
+        <button>Run simulation</button>
+      </div>
+    </form>
+    <p class="note" id="simulationRule"></p>
+    <div id="simulationOut"><p class="note">Choose settings and run. Opening gaps can exceed the planned stop risk. No run is selected automatically from future results.</p></div>`;
+  const form = $('#simulationForm');
+  const showRule = () => { $('#simulationRule').textContent = config.strategies.find(s => s.key === form.elements.strategy.value).rules; };
+  showRule();
+  form.elements.strategy.addEventListener('change', showRule);
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const fields = Object.fromEntries(new FormData(form));
+    const options = { ...fields, trailingStop: fields.trailingStop === 'true' };
+    for (const key of ['initialCash','stopAtr','takeProfitR','costBps']) options[key] = Number(fields[key]);
+    options.allocationPct = Number(fields.allocationPct) / 100;
+    options.riskPct = Number(fields.riskPct) / 100;
+    delete options.ticker;
+    busy(e.submitter, async () => {
+      const result = await api(`/simulations/${encodeURIComponent(fields.ticker)}`, { method: 'POST', body: options });
+      if ($('#simulationOut')) renderSimulation(result);
+    });
+  });
+};
+
+function renderSimulation(r) {
+  state.charts.forEach(c => c.destroy());
+  state.charts = [];
+  const s = r.summary;
+  $('#simulationOut').innerHTML = `<section class="card" style="margin-top:16px">
+    <h2>${esc(r.ticker)} · ${esc(r.strategyName)}</h2>
+    <p class="note">${esc(r.from)} through ${esc(r.to)} · ${r.bars} bars · source ${esc(r.source)}${r.source === 'synthetic' ? ' (generated offline data)' : ''} · ${r.settings.costBps} bps per side</p>
+    <div class="grid kpis">
+      <div class="kpi"><div class="label">Final equity</div><div class="value">${usd(s.finalEquity)}</div></div>
+      <div class="kpi"><div class="label">Strategy return</div><div class="value ${signCls(s.totalReturn)}">${pct(s.totalReturn, 2)}</div></div>
+      <div class="kpi"><div class="label">Buy &amp; hold return (100% allocation)</div><div class="value ${signCls(s.benchmarkReturn)}">${pct(s.benchmarkReturn, 2)}</div></div>
+      <div class="kpi"><div class="label">Maximum drawdown</div><div class="value neg">${pct(s.maxDrawdown, 2)}</div></div>
+      <div class="kpi"><div class="label">Sharpe / volatility</div><div class="value">${num(s.sharpe)} / ${pct(s.volatility)}</div></div>
+      <div class="kpi"><div class="label">Closed trades / win rate</div><div class="value">${s.closedTrades} / ${pct(s.winRate)}</div></div>
+    </div>
+    <p class="note">Fees ${usd(s.totalFees)} · ${s.executions} executions · ${s.skippedEntries} entries skipped by sizing · close-of-day exposure ${pct(s.exposure)}. Open position: ${r.openPosition ? `${r.openPosition.shares} shares at ${usd(r.openPosition.price)}, active stop ${usd(r.openPosition.stop)}` : 'none'}.</p>
+    <div class="chart-box"><canvas id="simulationEquity"></canvas></div>
+    <details><summary>Execution assumptions</summary><ul>${r.assumptions.map(a => `<li>${esc(a)}</li>`).join('')}</ul></details>
+  </section>
+  <section class="card" style="margin-top:16px"><h2>Trade ledger</h2>
+    ${r.trades.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Signal date</th><th>Side</th><th class="num">Shares</th><th class="num">Price</th><th class="num">Cost</th><th class="num">Cash after</th><th class="num">Realized P&amp;L</th><th>Reason</th></tr></thead><tbody>${r.trades.map(t => `<tr><td>${esc(t.date)}</td><td>${esc(t.signalDate ?? 'Protective exit')}</td><td>${pill(t.side)}</td><td class="num">${t.quantity}</td><td class="num">${usd(t.price)}</td><td class="num">${usd(t.fee)}</td><td class="num">${usd(t.cashAfter)}</td><td class="num ${signCls(t.realizedPnl)}">${usd(t.realizedPnl)}</td><td>${esc(t.reason)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">No fills under these settings. Try another period or strategy; the simulator does not fabricate trades.</p>'}
+  </section>`;
+  chart($('#simulationEquity'), {
+    type: 'line',
+    data: { labels: r.equity.map(p => p.date), datasets: [
+      { label: 'Strategy equity', data: r.equity.map(p => p.equity), borderColor: css('--accent'), pointRadius: 0 },
+      { label: 'Buy & hold: full initial capital', data: r.equity.map(p => p.benchmarkEquity), borderColor: '#8a5a9e', pointRadius: 0, borderDash: [5, 3] },
+    ] }, options: baseChartOptions(),
+  });
+}
+
 views.console = async () => {
   main.innerHTML = `<h1>Server console</h1><p class="lede">Every visible outcome is printed on the server console; this is the same feed.</p><div class="console" id="log"></div>`;
   async function refresh() {
@@ -748,6 +1459,7 @@ views.console = async () => {
 
 // ---------- router ----------
 async function render() {
+  state.dash = null;
   state.charts.forEach((c) => c.destroy());
   state.charts = [];
   state.timers.forEach(clearInterval);

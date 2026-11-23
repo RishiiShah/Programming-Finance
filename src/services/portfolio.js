@@ -3,7 +3,7 @@ import { q } from '../db.js';
 import { AppError, fromCents, log, toCents, fmtUsd } from '../util.js';
 import { getInvestor } from './investor.js';
 import { getQuote, loadHistory } from './stock.js';
-import { recommend } from './strategy.js';
+import { recommend, validateCostBps } from './strategy.js';
 import { UNIVERSE } from '../universe.js';
 
 export function createPortfolio({ investorId, cash, horizonYears, name }) {
@@ -56,13 +56,19 @@ export function getSummary(portfolioId, now = new Date()) {
       ticker: h.ticker,
       companyName: stock?.company_name,
       sector: stock?.sector,
-      source: stock?.source,
       shares: h.shares,
       reservedShares: h.reserved_shares,
       avgCost: h.avg_cost,
       lastPrice: price,
       quoteStatus: quote.status,
       quoteAsOf: quote.asOf,
+      marketState: quote.marketState ?? null,
+      source: quote.source ?? stock?.source,
+      underlyingSource: quote.underlyingSource ?? stock?.source,
+      prevClose: quote.prevClose ?? null,
+      changePct: quote.changePct ?? null,
+      dayHigh: quote.dayHigh ?? null,
+      dayLow: quote.dayLow ?? null,
       marketValue: value,
       unrealizedPnl: price != null ? (price - h.avg_cost) * h.shares : null,
     };
@@ -71,6 +77,17 @@ export function getSummary(portfolioId, now = new Date()) {
   const reservedCash = fromCents(p.reserved_cash_cents);
   const initial = fromCents(p.initial_cash_cents);
   const totalEquity = cash + marketValue;
+  const priced = holdings.filter(h => h.quoteStatus === 'OK' && h.unrealizedPnl != null);
+  const winners = priced.filter(h => h.unrealizedPnl > 0).sort((a, b) => b.unrealizedPnl - a.unrealizedPnl);
+  const losers = priced.filter(h => h.unrealizedPnl < 0).sort((a, b) => a.unrealizedPnl - b.unrealizedPnl);
+  const staleHoldings = holdings.filter(h => h.quoteStatus !== 'OK').length;
+  const totalPnl = totalEquity - initial;
+  const performanceSummary = `${staleHoldings ? 'Estimated ' : ''}portfolio ${totalPnl < 0 ? 'loss' : 'gain'} ${fmtUsd(Math.abs(totalPnl))} ` +
+    `(${(100 * (totalEquity / initial - 1)).toFixed(2)}%). ` +
+    `${winners.length} winner(s), ${losers.length} loser(s). ` +
+    (winners[0] ? `Top winner ${winners[0].ticker}: ${fmtUsd(winners[0].unrealizedPnl)}. ` : '') +
+    (losers[0] ? `Top loser ${losers[0].ticker}: ${fmtUsd(losers[0].unrealizedPnl)}. ` : '') +
+    (staleHoldings ? `${staleHoldings} position(s) have stale or missing quotes; rankings exclude them.` : '');
   return {
     portfolioId: p.portfolio_id,
     investorId: p.investor_id,
@@ -86,6 +103,9 @@ export function getSummary(portfolioId, now = new Date()) {
     totalReturn: totalEquity / initial - 1,
     realizedPnl: fromCents(p.realized_pnl_cents),
     unrealizedPnl: unrealized,
+    totalPnl,
+    staleHoldings,
+    performance: { summary: performanceSummary.trim(), winners: winners.map(h => h.ticker), losers: losers.map(h => h.ticker) },
     unpricedHoldings: unpriced,
     dataSources: [...new Set(holdings.map((h) => h.source).filter(Boolean))],
     holdings,
@@ -112,6 +132,7 @@ async function mapLimit(items, limit, fn) {
 // suggestStocks(n=20): rank the universe by the best strategy's risk-adjusted backtest
 // for this portfolio's horizon, then diversify with a per-sector cap.
 export async function suggestStocks(portfolioId, n = 20) {
+  const costBps = validateCostBps();
   const p = getPortfolioRow(portfolioId);
   const inv = getInvestor(p.investor_id);
   await mapLimit(UNIVERSE, 6, (u) => loadHistory(u.ticker));
@@ -150,7 +171,7 @@ export async function suggestStocks(portfolioId, n = 20) {
     });
   }
   log(`UC-3 Suggested ${picks.length} stocks across ${Object.keys(perSector).length} sectors for portfolio #${portfolioId} (${p.horizon_years}y, ${inv.risk_tolerance})`);
-  return { portfolioId, horizonYears: p.horizon_years, riskTolerance: inv.risk_tolerance, sectorCap: cap, suggestions: picks };
+  return { portfolioId, horizonYears: p.horizon_years, riskTolerance: inv.risk_tolerance, costBps, sectorCap: cap, suggestions: picks };
 }
 
 // ---------------------------------------------------------------------------

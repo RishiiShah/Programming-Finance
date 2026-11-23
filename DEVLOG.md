@@ -21,6 +21,9 @@ Report #1 asks the team to record prompts, bugs, fixes, code versions and test r
 | 2026-11-03 | News feature safety review | A third-party API in the request path could slow or break the demo | The panel is fetched *after* the strategy page renders (never blocking it), is not rendered at all without a key, falls back to the cached headlines on error, and reports the reason inline. `spec/news.spec.js` covers no-key, success, cache TTL, malformed results, HTTP 429 with and without cache, and "never writes to orders/holdings". |
 | 2026-11-04 | Demo button vs basket window | `Run trading cycle now` only submitted baskets whose 15 s window had already elapsed, so clicking it right after placing the two orders did nothing — the runbook said it "forces the cutoff" | Added `force` to `dueBaskets`/`runCycle`, exposed as `POST /api/engine/cycle?force=1` and used by both cycle buttons. The background engine still respects the window, so normal behaviour is unchanged. New spec asserts an open basket is untouched by an ordinary cycle and fills on a forced one. Suite is now 61 specs, 0 failures. |
 
+| 2026-11-12 | Professor asked for a real trading simulation: prices should move when people buy and sell, so invested equity fluctuates | Prices were static cached closes, so the dashboard only changed after a trade and never marked to market | Added `src/services/market.js` and the `sim_quote` table. Every engine tick applies mean-reverting market noise around the last real close; every fill applies a square-root order-flow impact (buys up, sells down, half permanent). MARKET fills pay the post-impact price; LIMIT orders keep their limit and the market moves afterwards; pooled baskets share one post-impact price. `getQuote` prefers the simulated quote and reports `source: simulated` plus `underlyingSource`, while `price_bar` stays untouched. Dashboard polls every 5 s and updates KPIs, holdings, allocation, equity chart and a live movers panel in place; trade quote polls too. `MARKET_SIM=off` restores static quotes and the test suite forces it off. | 12 new `spec/market.spec.js` cases: quote anchoring, buy/sell direction, impact cap, market-fill price, limit semantics, equity revaluation, tick movement, reset on fresh history, off fallback, live feed ordering, shared basket price, lazy safety. End-to-end API smoke test: synthetic AAPL quote → buy 10 → forced cycles → holding marked at a moved simulated price, 5 equity snapshots, live feed enabled. |
+| 2026-11-12 | Implemented the rest of Report #2: "build everything proposed — trader analytics, portfolio risk, the grounded AI analyst brief, API, UI, tests and docs". | Report #2 was only a design; its Section 8 brief existed nowhere, analytics and risk had no services, the UI had no Research page, and SPY was not cached so beta/relative strength had no benchmark. | Added `src/services/stats.js` (shared returns, beta, correlation, volatility, Sharpe, Sortino, Calmar, drawdown, VaR/CVaR, HHI); extended `indicators.js` with ATR, ADX/DI, Stochastic, OBV, ROC, VWAP, Donchian and realized volatility; added `analytics.js` (composite score, confidence, setup label, multi-timeframe plus an `alignment` summary, relative metrics, stock risk, levels, ATR sizing, caveats, `classifyRegime`, `getMarketOverview`); `risk.js` (portfolio equity marked on common price dates with cash fixed, beta/alpha, volatility, Sharpe/Sortino/Calmar, drawdown, VaR/CVaR, sector weights, correlation matrix, heat, stress test); `brief.js` (typed facts packet, digit-free deterministic templates, cache, throttle, `template`/`llm`/`off`); `llm.js` (optional server-side OpenAI-compatible JSON call with timeout); and `verify.js` (fact-ID, digit/`%`/`$`, banned-phrase and schema checks with template fallback). Added the `ai_brief` table, SPY to the universe/seed/refresh, six API routes and the extended chart payload, the Research page with fact chips and an auditable "Facts used" table, and dashboard portfolio-risk/market-regime cards. | 3 new spec files (`analytics`, `risk`, `brief`) plus 7 extension cases in `indicators.spec.js`: composite bounds, benchmark-relative null handling, ATR sizing, synthetic provenance, `NO_DATA` rejection, cash-only and SPY beta 1, HHI, heat, stress sign, fact-ID uniqueness, cache hit without `fetch`, template never calling the LLM, invented digit/banned phrase/unknown citation fallback, and the `ai_brief` cache row. Suite is now **113 specs, 0 failures**, all offline with `fetch` mocked and `MARKET_SIM=off`. API smoke test (synthetic, no key): AAPL analytics 5,215 bars → template brief 51 facts; market overview 43 evaluated / 11 sectors; portfolio buy → cycle → risk with 252 observations, beta, Sortino, Calmar, heat, HHI and stress; portfolio brief 31 facts. |
+
 ## Independently derived expected results (spec/)
 
 - `$100` cash, two `$80` limit buys → first PENDING with `$80` reserved, second REJECTED (Report #1 example).
@@ -30,10 +33,38 @@ Report #1 asks the team to record prompts, bugs, fixes, code versions and test r
 - Daily bars Mon 10 / Tue 11.5 / Wed 9 / Fri 9.5 → one weekly bar, open 10, high 12, low 8, close 9.5, dated Friday.
 - Portfolio with $1,000 cash and 10 shares quoted at $12 → equity $1,020, unrealized +$20.
 
+## Report #2 completion - November 22, 2026
+
+- Implemented per-side backtest execution costs with `BACKTEST_COST_BPS` and validated
+  per-request overrides. Recompute rankings, show the same rule at zero cost and
+  label assumptions in Suggestions and stock-brief facts. Default zero preserves
+  earlier behavior; costs never debit actual portfolio cash.
+- Added Research sector-shock inputs and a read-only calculation endpoint returning
+  position contributions, P&L and projected equity. Missing quotes suppress totals;
+  stale estimates are explicit. Cash, holdings and order state are preserved.
+- Added twelve Jasmine cases; combined suite now 136 specs, zero failures.
+- Local HTTP smoke checks passed for rankings, comparisons, scenario calculations,
+  malformed input rejection and unchanged portfolio state. Visual verification
+  was blocked by unavailable browser-host access and unapproved native Dia access.
+- User confirmed SQLite should stay unless MySQL is required. Available Report #3
+  instructions do not require MySQL; no migration was performed.
+
+## Historical algorithms and replay - November 22, 2026
+
+- User selected historical simulations. Added EMA trend, prior-window Donchian
+  breakout and RSI trend-pullback strategies; ranking now covers 22 combinations.
+- Added isolated replay with whole-share allocation and fee-inclusive ATR risk
+  sizing, next-open signal fills, gap-aware protective exits, targets, trailing
+  stops, cent-based cash, equity comparison and full trade ledger.
+- Corrected flat RSI to neutral 50. Recommendation caches now hash history content,
+  so corrected prices invalidate earlier rankings even when dates/counts match.
+- Added twenty tests; combined suite: 156 specs, zero failures. HTTP checks covered
+  all eight algorithms and malformed requests. A read-only 344-replay sweep across
+  43 cached tickers preserved cash/share invariants. Visual browser access remains blocked.
+
 ## Open items
 
 - Confirm data provider and rate limits with the team (Yahoo used for now, with the `query2` mirror as backup).
-- Decide whether to port storage to MySQL for the final submission.
 - News context is implemented but off by default; it needs a `TAVILY_API_KEY` to show anything, and the
   report only lists it as optional.
 - Equity history is per-session (no backfill from historical bars), so a fresh database starts with one point.

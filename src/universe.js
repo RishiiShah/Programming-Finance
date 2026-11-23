@@ -46,4 +46,11 @@ export const UNIVERSE = [
   { ticker: 'O', name: 'Realty Income', sector: 'Real Estate' },
 ];
 
+// Benchmark tickers are cached like stocks but never enter the suggestion ranking.
+export const BENCHMARKS = [
+  { ticker: 'SPY', name: 'SPDR S&P 500 ETF Trust', sector: 'Benchmark' },
+];
+
 export const findUniverse = (ticker) => UNIVERSE.find((u) => u.ticker === ticker);
+export const findBenchmark = (ticker) => BENCHMARKS.find((u) => u.ticker === ticker);
+export const isKnownTicker = (ticker) => Boolean(findUniverse(ticker) || findBenchmark(ticker));

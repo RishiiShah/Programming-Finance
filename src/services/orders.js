@@ -6,6 +6,7 @@ import { AppError, fromCents, log, normalizeTicker, fmtUsd, nowIso } from '../ut
 import { getQuote } from './stock.js';
 import { getPortfolioRow, snapshotPortfolio } from './portfolio.js';
 import { addOrderToBasket, removeFromBasket } from './basket.js';
+import { applyImpact, estimateImpact } from './market.js';
 
 export const orderConfig = {
   marketBuyBuffer: Number(process.env.MARKET_BUY_BUFFER || 0.02), // safety allowance over the quote
@@ -158,28 +159,38 @@ export function canFill(o, price) {
 
 // Settles one order. Must run inside tx(); throws OrderRejected if constraints fail so
 // the caller's transaction rolls back. The status guard makes duplicate fills impossible.
-export function settleFill(orderId, price, now = new Date()) {
+//
+// With the simulated market on, the fill pays the post-impact price (a buy moves the
+// market up before settling, a sell moves it down), then the impact is applied to the
+// quote. Baskets pass `impact: false` and share one precomputed fill price.
+export function settleFill(orderId, price, now = new Date(), { impact = true } = {}) {
   const o = getOrder(orderId);
   if (!['PENDING', 'BASKETED'].includes(o.status)) throw new AppError(`Order ${orderId} already ${o.status}; not filled twice`, 409, 'ALREADY_FINAL');
   if (!(price > 0)) throw new OrderRejected('Invalid fill price');
-  const check = canFill(o, price);
+
+  const est = impact ? estimateImpact(o.ticker, o.side, o.quantity) : null;
+  // MARKET orders pay the price they move the market to. LIMIT orders keep their limit
+  // semantics and execute at the resting price; the impact still moves the quote after.
+  const fillPrice = est && o.type === 'MARKET' ? price * (1 + est.signedImpact) : price;
+  if (!(fillPrice > 0)) throw new OrderRejected('Invalid fill price');
+  const check = canFill(o, fillPrice);
   if (!check.ok) throw new OrderRejected(check.reason);
 
   releaseReserves(o);
-  const amount = Math.round(o.quantity * price * 100);
+  const amount = Math.round(o.quantity * fillPrice * 100);
   const h = q.get('SELECT * FROM holding WHERE portfolio_id = ? AND ticker = ?', o.portfolio_id, o.ticker);
 
   if (o.side === 'BUY') {
     q.run('UPDATE portfolio SET cash_cents = cash_cents - ? WHERE portfolio_id = ?', amount, o.portfolio_id);
     if (h) {
       const shares = h.shares + o.quantity;
-      const avg = (h.shares * h.avg_cost + o.quantity * price) / shares;
+      const avg = (h.shares * h.avg_cost + o.quantity * fillPrice) / shares;
       q.run('UPDATE holding SET shares = ?, avg_cost = ? WHERE portfolio_id = ? AND ticker = ?', shares, avg, o.portfolio_id, o.ticker);
     } else {
-      q.run('INSERT INTO holding (portfolio_id, ticker, shares, avg_cost) VALUES (?, ?, ?, ?)', o.portfolio_id, o.ticker, o.quantity, price);
+      q.run('INSERT INTO holding (portfolio_id, ticker, shares, avg_cost) VALUES (?, ?, ?, ?)', o.portfolio_id, o.ticker, o.quantity, fillPrice);
     }
   } else {
-    const pnl = Math.round((price - h.avg_cost) * o.quantity * 100);
+    const pnl = Math.round((fillPrice - h.avg_cost) * o.quantity * 100);
     q.run('UPDATE portfolio SET cash_cents = cash_cents + ?, realized_pnl_cents = realized_pnl_cents + ? WHERE portfolio_id = ?', amount, pnl, o.portfolio_id);
     q.run('UPDATE holding SET shares = shares - ? WHERE portfolio_id = ? AND ticker = ?', o.quantity, o.portfolio_id, o.ticker);
   }
@@ -187,10 +198,11 @@ export function settleFill(orderId, price, now = new Date()) {
   const res = q.run(
     `UPDATE orders SET status = 'FILLED', fill_price = ?, filled_at = ?, reserved_cash_cents = 0, reserved_shares = 0, updated_at = ?
      WHERE order_id = ? AND status IN ('PENDING','BASKETED')`,
-    price, nowIso(now), nowIso(now), orderId,
+    fillPrice, nowIso(now), nowIso(now), orderId,
   );
   if (res.changes !== 1) throw new AppError(`Order ${orderId} changed concurrently`, 409, 'CONFLICT');
-  log(`Order #${orderId} FILLED: ${o.side} ${o.quantity} ${o.ticker} @ ${fmtUsd(price)} = ${fmtUsd(fromCents(amount))}`);
+  log(`Order #${orderId} FILLED: ${o.side} ${o.quantity} ${o.ticker} @ ${fmtUsd(fillPrice)} = ${fmtUsd(fromCents(amount))}`);
+  if (est) applyImpact(o.ticker, o.side, o.quantity, now, est);
   // Record the post-trade equity point in the same transaction as the fill, so the
   // dashboard line never disagrees with the balances it is drawn next to.
   snapshotPortfolio(o.portfolio_id, now);

@@ -14,3 +14,13 @@ npm-debug.log*
 
 # macOS
 .DS_Store
+
+# Disposable task files and generated outputs; retain the actual submission artifact.
+/tmp/
+/output/*
+!/output/Report_3_Shah_Patel_Bhopi.zip
+
+# Local assignment/reference PDFs, preserved outside the submission and Git changes.
+/Report-3 description.pdf
+/finance_report_2.pdf
+/report 2 extra's.pdf

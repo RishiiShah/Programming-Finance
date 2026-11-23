@@ -14,12 +14,14 @@ without having written the code.
 ## 1. The 30-second explanation
 
 > Paper Trader is a server-side simulator for an individual investor. It downloads up to
-> 20 years of daily prices for 43 large-cap stocks, backtests five rule-based strategies
+> 20 years of daily prices for 43 large-cap stocks, backtests eight rule-based strategies
 > over every historical window of the chosen horizon, and recommends a strategy plus how
 > often to check it. The investor can then place simulated MARKET and LIMIT orders, group
 > compatible orders from different investors into one basket, and execute a long-only
-> minimum-variance hedge. Every action is recorded in SQLite, and every outcome is printed
-> to the server console as well as shown in the browser.
+> minimum-variance hedge. Report #2 adds trader analytics, portfolio risk, a market-regime
+> view, and a grounded AI analyst brief that narrates computed facts without inventing
+> numbers. Every action is recorded in SQLite, and every outcome is printed to the server
+> console as well as shown in the browser.
 
 The browser UI is a thin client over a REST API. Closing the browser loses nothing; the
 database and the engine keep running.
@@ -47,7 +49,7 @@ What each command does:
 | `npm run refresh` | Re-downloads the latest quote for every cached ticker so orders do not hit `STALE`. | ~5–20 s |
 | `npm run demo` | Starts the server on port 3000 with `BASKET_WINDOW_SEC=15`. | instant |
 | `npm start` | Normal run, 45-second basket window. | instant |
-| `npm test` | Runs the Jasmine suite (61 specs). | < 1 s |
+| `npm test` | Runs the Jasmine suite (156 specs). | About 1 s |
 
 `npm run demo` keeps running in the foreground. Keep that terminal visible: it is the
 "server console" the assignment asks for. The Console page in the browser mirrors the same
@@ -55,7 +57,7 @@ feed.
 
 ### 2.2 Checklist
 
-- [ ] `npm test` → **61 specs, 0 failures**
+- [ ] `npm test` → **156 specs, 0 failures**
 - [ ] `curl -s localhost:3000/api/investors` shows Demo Alice and Demo Bob
 - [ ] Browser at 100 % zoom, window at least 1280 px wide (1366 or 1512 is ideal)
 - [ ] You can see both the browser and the terminal
@@ -99,8 +101,10 @@ Important consequences, which are good things to say out loud:
 - **An order can complete only once.** The fill function refuses anything not `PENDING` or
   `BASKETED`, so a retry cannot double-fill.
 
-The background engine ticks every 5 seconds and does three things: submit due baskets, fill
-marketable LIMIT orders, and record an equity snapshot (at most once a minute).
+The background engine ticks every 5 seconds and does four things: move the simulated market,
+submit due baskets, fill marketable LIMIT orders, and record an equity snapshot. With the
+simulated market on, a snapshot is written every tick; with `MARKET_SIM=off` it is throttled
+to once a minute.
 
 ---
 
@@ -158,13 +162,24 @@ point drift in balances; formatting to dollars happens only at the edges.
 
 - Five KPI cards: **Total equity**, **Available cash** (with reserved underneath),
   **Market value**, **Unrealized P&L**, **Realized P&L**.
-- A price-freshness line: `n/m quotes OK · oldest Nh · yahoo`.
-- **Equity since inception** line chart, with a dashed line at the initial cash.
-- **Holdings** table: ticker, shares (and reserved shares), average cost, last price, value,
-  unrealized P&L, quote status.
+- **Live simulated market** card: a pulsing dot, tick interval, last update and the biggest
+  movers with price and change %.
+- **Portfolio risk** card: beta, annualized volatility, Sharpe, max drawdown, VaR/CVaR,
+  portfolio heat, concentration, benchmark/portfolio return and the `−10% × beta` stress loss.
+- **Market regime** card: breadth above SMA 50/200, advancers/decliners, average RSI,
+  risk-on / neutral / risk-off and the strongest sectors versus SPY.
+- A price-freshness line: `n/m quotes OK · oldest Nh · simulated order flow`.
+- **Equity since inception** line chart, with a dashed line at the initial cash. The line
+  gains a point every market tick, so it visibly moves.
+- **Holdings** table: ticker, shares (and reserved shares), average cost, last price with
+  change %, value, unrealized P&L, `SIM`/quote status.
 - **Allocation** doughnut: cash plus each holding.
 - **Recent orders** (last 10).
 - **Refresh** button: re-fetches and re-renders. It does not re-download prices.
+
+The whole live section updates in place every 5 seconds: KPIs, holdings, allocation,
+movers and the equity line. The page does **not** reload, so charts and scroll position
+survive.
 
 **Do this:** select `Carol 1y` (or `Alice 2y` after trading) and walk the cards left to
 right.
@@ -181,6 +196,14 @@ Quotes marked `STALE` (older than 5 calendar days) or `NO_DATA` are **excluded**
 value and counted in `unpricedHoldings`; the simulator never invents a price to make the
 total look complete. The equity line comes from `portfolio_snapshot` and is display-only —
 balances always come from the `portfolio` and `holding` tables.
+
+With the simulated market on, `getQuote` returns the intraday `sim_quote`, anchored to the
+last real daily close. Each engine tick applies mean-reverting market noise, and each fill
+applies square-root order-flow impact: a buy pushes the price up, a sell pushes it down.
+MARKET orders pay the post-impact price; LIMIT orders keep their limit and the market moves
+afterwards. Simulated quotes are labelled `source: simulated` with `underlyingSource` and
+`anchorAsOf`, so they are never confused with real market data. `MARKET_SIM=off` restores
+the original static-quote behaviour and the 5-day `STALE` rule.
 
 **Console line**
 
@@ -254,9 +277,9 @@ the Trade page with that ticker prefilled.
 **Do this:** ticker `AAPL`, horizon `2`, risk `LOW` → **Analyze**. Then switch **Bars** to
 `WEEKLY`, then `MONTHLY`, and point at the changed indicator panel.
 
-**Behind the scenes:** five rule sets — SMA 50/200 trend, RSI mean reversion, MACD
-signal-line, Bollinger reversion, and buy & hold as a baseline. The first four are tested on
-daily, weekly and monthly check schedules (13 combinations; buy & hold is daily only). Each
+**Behind the scenes:** eight rule sets — SMA trend, RSI reversion, MACD, Bollinger,
+EMA trend, Donchian breakout, RSI trend pullback, and buy-and-hold. The first seven use
+daily, weekly and monthly check schedules (22 combinations; buy-and-hold is daily only). Each
 combination is evaluated on every non-overlapping horizon-length window in up to 20 years,
 using only data available at each decision and executing at the **next bar's open**. The
 score is:
@@ -290,7 +313,86 @@ not mean a trade every day."
 
 ---
 
-### 4.5 Trade — UC-5
+### 4.5 Research — Report #2
+
+**What it is for:** show the analytics a trader would consult before an order, and a grounded
+analyst brief that explains them without inventing any number.
+
+**What you see**
+
+- Inputs: **Ticker**, **Horizon**, **Risk tolerance**, **Analyze**.
+- A KPI strip: composite score, RSI, ADX, ATR %, beta, six-month relative strength, VaR 95 %
+  and the 52-week range.
+- Header: ticker, company, sector, bars, history dates, source, as-of time, quote and a
+  `SIM`/`SYNTHETIC`/status badge.
+- Composite score: horizontal score bar, label (`BULLISH` / `BEARISH` / `NEUTRAL`), setup
+  description, component agreement, and a component table with weights and contributions.
+- Indicators: SMA 50/200, EMA 20, RSI, MACD histogram, ATR and ATR %, ADX with +DI/−DI,
+  Stochastic %K/%D, ROC, VWAP, Bollinger width, Donchian bounds, 52-week range, OBV slope.
+- Charts: price with SMA 50/200, Bollinger bands, Donchian bounds and VWAP; RSI; MACD
+  histogram; Stochastic; OBV; ADX.
+- Multi-timeframe table (daily/weekly/monthly) with trend, RSI, MACD and an alignment label.
+- Levels and sizing: support, resistance, ATR stop, risk per share, reward-to-risk, risk per
+  trade, suggested shares and the portfolio equity used.
+- Stock risk: 20-day and one-year volatility, one-year max drawdown, VaR/CVaR, distance from
+  the 52-week high/low.
+- Portfolio risk (when a portfolio is selected): beta, volatility, Sortino, Calmar, max
+  drawdown, VaR/CVaR, heat, HHI/effective positions, benchmark and portfolio return, stress
+  test, sector weights and a shaded correlation matrix.
+- **Analyst brief** card: mode badge (`TEMPLATE` or `LLM`), verification badge, headline,
+  summary, insights with fact chips, risks, data caveats, an expandable **Facts used** table,
+  a **Regenerate** button and the disclaimer. In LLM mode the card starts behind a
+  **Generate brief** button so the analytics are never blocked.
+
+**Do this:** ticker `AAPL`, horizon `1`, risk `MEDIUM` → **Analyze**. Scroll the KPI strip and
+score, then open **Facts used** in the brief and point out that the prose has no digits while
+every number sits in a labelled fact chip. Then switch to a portfolio with holdings to show the
+portfolio-risk and correlation cards.
+
+**Behind the scenes:** `analytics.js` computes everything on demand from cached bars using the
+causal indicator functions. `stats.js` supplies beta, alpha, correlation, volatility, Sharpe,
+Sortino, Calmar, drawdown, VaR/CVaR and HHI. `risk.js` models the current portfolio's equity on
+common price dates with cash fixed. `SPY` is cached like any other ticker and used as the
+benchmark; if it is missing or the overlap is too short, the affected field is `null` and the UI
+says so. Results are never fabricated.
+
+The brief is built as a typed facts packet first (`price.*`, `trend.*`, `momentum.*`,
+`volatility.*`, `relative.*`, `levels.*`, `backtest.*`, `portfolio.*`, `risk.*`, `news.*`).
+Template mode narrates those facts offline. LLM mode sends only the facts (never investor or
+portfolio names), then `verify.js` rejects any unknown fact ID, digit, `%`, `$`, banned advice
+phrase, empty string or over-limit field. If too much is dropped, or the HTTP call fails or
+times out, the server returns the template with a visible `fallbackReason`. The brief is cached
+in `ai_brief` for 15 minutes and `?force=1` bypasses the cache.
+
+**Console lines**
+
+```
+R2 Analytics AAPL: BULLISH score 65 · setup "Trend continuation" · confidence 80% · 5215 bars · 1 caveat(s)
+R2 Risk Portfolio #3 "Carol 1y": available · beta 0.42 · vol 18.3% · max DD -12.4% · heat 3.4%
+R2 Brief STOCK AAPL: template · verified · 51 fact(s)
+R2 Brief STOCK AAPL: llm (gpt-4o-mini) · fallback · VERIFICATION_FAILED: summary: contains a digit...
+```
+
+**Say this:** "The app computes every number. The AI is only allowed to narrate the facts it
+was handed, and the verifier rejects it if it writes a digit or cites something that was not
+computed. The default is a deterministic offline template, so the demo works with no API key.
+Nothing in this brief can reach an order, a fill, a quote or a score."
+
+**Likely questions**
+
+- *"Can the model hallucinate?"* It can still be qualitatively wrong, which is why the facts are
+  visible, every insight cites them, template mode is the default and the verifier falls back.
+- *"Why is beta almost zero on synthetic data?"* Synthetic series are deterministic independent
+  random walks, so there is no real market relationship. Real Yahoo data gives meaningful betas;
+  the synthetic label and caveat make this explicit.
+- *"What is portfolio heat?"* The money at risk if every position hits its two-ATR stop, divided
+  by equity. Above 6 % the dashboard marks it as a warning.
+- *"Does the brief ever change a score?"* No. It is display-only and is written after all
+  analytics, quotes and backtests are already computed.
+
+---
+
+### 4.6 Trade — UC-5
 
 **What it is for:** place and cancel simulated orders.
 
@@ -298,8 +400,8 @@ not mean a trade every day."
 
 - *New order*: ticker, side (`BUY`/`SELL`), quantity, type (`MARKET`/`LIMIT`), limit price
   (only shown for LIMIT), and a live quote line.
-- The quote line shows ticker, company, price, status pill, timestamp and source
-  (`yahoo` or `synthetic`).
+- The quote line shows ticker, company, price, change %, a `SIM` or status pill, day range,
+  timestamp and source. It refreshes every 5 seconds while a ticker is entered.
 - *Portfolio funds*: cash, reserved for open buys, available, and each holding's shares
   (plus reserved shares).
 - *Orders* table with status, reserved amount, fill price, group (`basket #`/`hedge #`),
@@ -344,7 +446,7 @@ without a manual reload.
 
 ---
 
-### 4.6 Coupled investment (hedge) — UC-6
+### 4.7 Coupled investment (hedge) — UC-6
 
 **What it is for:** find long-only weights that reduce the historical volatility of a group
 of stocks, then buy or unwind all legs together.
@@ -385,7 +487,7 @@ achievable variance reduction is limited.
 
 ---
 
-### 4.7 Baskets — UC-7
+### 4.8 Baskets — UC-7
 
 **What it is for:** show compatible MARKET orders from different investors pooled into one
 simulated aggregate order, filled at one shared price.
@@ -426,7 +528,7 @@ cutoff, so you do not have to wait. With `npm start` the window is 45 seconds.
 
 ---
 
-### 4.8 Console — LOG
+### 4.9 Console — LOG
 
 **What it is for:** prove that every visible outcome is also printed server-side, as the
 assignment requires.
@@ -460,6 +562,10 @@ Every interactive control, in one place.
 | Suggestions | **Trade** | Jumps to Trade with that ticker prefilled. |
 | Strategy | **Analyze** | Re-runs the backtest for ticker/horizon/risk. |
 | Strategy | **Bars** | Resamples the indicator panel to daily/weekly/monthly. Does not change the recommendation. |
+| Research | **Analyze** | Recomputes analytics, the chart, portfolio risk and the brief for the ticker/horizon/risk. |
+| Research | **Generate brief** | In LLM mode only: requests the model behind a button so analytics are never blocked. |
+| Research | **Regenerate** | Forces a fresh brief (`?force=1`), bypassing the 15-minute cache. |
+| Research | **Facts used** | Expands the auditable table of every fact ID, value, source and as-of date sent to the narrator. |
 | Trade | Ticker field | Debounced quote lookup (500 ms). |
 | Trade | **Type** | Reveals/hides the limit-price field. |
 | Trade | **Place order** | Validates, reserves, and queues the order. |
@@ -502,8 +608,12 @@ Every interactive control, in one place.
   The server tries `query1.finance.yahoo.com` first and then `query2.finance.yahoo.com`.
 - **Cache:** bars live in SQLite (`price_bar`); the app never re-downloads on every request.
   `npm run refresh` updates the latest quote.
-- **Freshness:** a quote older than 5 calendar days is `STALE`; no order fills against it.
-  The UI shows the status and the source next to the quote.
+- **Freshness:** with `MARKET_SIM=off`, a quote older than 5 calendar days is `STALE` and no
+  order fills against it. With the simulation on, the intraday quote is live; its anchor is
+  shown as `underlyingSource` and `anchorAsOf`.
+- **Live simulation:** `sim_quote` holds one intraday price per ticker. Market noise and
+  order-flow impact move it every 5 seconds. It never modifies `price_bar`; the daily bars
+  used by backtests stay untouched.
 - **Offline fallback:** if both Yahoo hosts are unreachable, universe tickers fall back to
   deterministic **synthetic** bars, always labelled `synthetic` in the UI and console.
 - **News context (optional):** with `TAVILY_API_KEY` set, the Strategy page shows recent
@@ -534,7 +644,7 @@ No API key is required for the demo.
 
 Quote these as "around", because they move as new bars arrive.
 
-- 43 tickers, ~216,000 cached daily bars (20 years), 61 Jasmine specs.
+- 43 tickers plus the SPY benchmark, ~216,000 cached daily bars (20 years), 156 Jasmine specs.
 - **AAPL, 2 years, LOW:** Buy & hold (baseline), check DAILY, 9 windows,
   median **+57.6 %**, worst **+10.9 %**, worst drawdown **−38.4 %**, 1.0 trades/window.
   MACD signal-line (monthly) is a close second: score 0.27 vs 0.29, drawdown −25.4 %.
@@ -552,7 +662,7 @@ Quote these as "around", because they move as new bars arrive.
   `src/db.js`.
 - **Backtests use daily bars.** Indicators can be displayed on weekly/monthly bars, but the
   recommendation is always a daily-bar backtest.
-- **No dividends, transaction costs, taxes, or slippage.** Prices are split-adjusted.
+- **No dividends or taxes.** Prices are split-adjusted. Backtest fees and slippage are represented by an optional combined per-side cost rate; default zero.
 - **Long-only.** No short selling, margin, or derivatives.
 - **No authentication.** It is a local single-user demo, not a multi-tenant service.
 - **Simulation, not advice.** The strategy comparison is historical, not a forecast.

@@ -7,10 +7,14 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "demo": "BASKET_WINDOW_SEC=15 node src/server.js",
+    "demo": "LIVE_QUOTES=off BASKET_WINDOW_SEC=15 node src/server.js",
     "demo:reset": "node scripts/reset.js",
     "refresh": "node scripts/refresh.js",
     "seed": "node scripts/seed.js",
+    "data:import": "node scripts/import-data.js",
+    "data:capture": "node scripts/capture-live.js",
+    "data:export": "node scripts/export-data.js",
+    "submit": "python3 scripts/package-report3.py",
     "test": "jasmine"
   },
   "engines": {

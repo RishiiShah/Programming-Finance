@@ -1,6 +1,7 @@
 // Trading Strategy concept: indicator-based entry/exit rules, multi-window backtests
 // over the full history, and a risk-adjusted recommendation of rules + check frequency.
-import { sma, rsi, macd, bollinger } from './indicators.js';
+import { sma, ema, rsi, macd, bollinger, donchian } from './indicators.js';
+import { createHash } from 'node:crypto';
 import { getBars, loadHistory, getStock } from './stock.js';
 import { median, normalizeTicker, AppError } from '../util.js';
 
@@ -8,6 +9,15 @@ const TRADING_DAYS = 252;
 const WARMUP = 200; // bars reserved before each window so SMA(200) is defined
 export const FREQUENCIES = { DAILY: 1, WEEKLY: 5, MONTHLY: 21 };
 const RISK_PENALTY = { LOW: 2.0, MEDIUM: 1.0, HIGH: 0.5 };
+export const strategyConfig = { costBps: Number(process.env.BACKTEST_COST_BPS || 0) };
+
+export function validateCostBps(value = strategyConfig.costBps) {
+  const cost = Number(value);
+  if (!['number', 'string'].includes(typeof value) || String(value).trim() === '' || !Number.isFinite(cost) || cost < 0 || cost > 1000) {
+    throw new AppError('costBps must be between 0 and 1000 basis points per executed side');
+  }
+  return cost;
+}
 
 export const STRATEGIES = {
   SMA_CROSS: {
@@ -33,6 +43,25 @@ export const STRATEGIES = {
     rules: 'Enter long when close < lower band (20, 2σ); exit when close > middle band.',
     prepare: (c) => ({ ...bollinger(c, 20, 2), c }),
     signal: (x, i) => (x.lower[i] == null ? 'HOLD' : x.c[i] < x.lower[i] ? 'BUY' : x.c[i] > x.mid[i] ? 'SELL' : 'HOLD'),
+  },
+  EMA_TREND: {
+    name: 'EMA 20/50 trend',
+    rules: 'Enter when EMA(20) is above EMA(50); exit when it is below. Equal averages hold.',
+    prepare: c => ({ fast: ema(c, 20), slow: ema(c, 50) }),
+    signal: (x, i) => x.slow[i] == null ? 'HOLD' : x.fast[i] > x.slow[i] ? 'BUY' : x.fast[i] < x.slow[i] ? 'SELL' : 'HOLD',
+  },
+  DONCHIAN_BREAKOUT: {
+    name: 'Donchian 20/10 breakout',
+    rules: 'Enter above the prior 20-bar high; exit below the prior 10-bar low. The current bar is excluded from both channels.',
+    prepare: (c, bars) => ({ close: c, entry: donchian(bars, 20).high, exit: donchian(bars, 10).low }),
+    signal: (x, i) => i < 20 ? 'HOLD' : x.close[i] > x.entry[i - 1] ? 'BUY' : x.close[i] < x.exit[i - 1] ? 'SELL' : 'HOLD',
+  },
+  RSI_TREND: {
+    name: 'RSI trend pullback',
+    rules: 'Enter when close is above SMA(200) and RSI(14) is below 40; exit below SMA(200) or when RSI is above 60.',
+    prepare: c => ({ close: c, trend: sma(c, 200), rsi: rsi(c, 14) }),
+    signal: (x, i) => x.trend[i] == null || x.rsi[i] == null ? 'HOLD' :
+      x.close[i] < x.trend[i] || x.rsi[i] > 60 ? 'SELL' : x.close[i] > x.trend[i] && x.rsi[i] < 40 ? 'BUY' : 'HOLD',
   },
   BUY_HOLD: {
     name: 'Buy & hold (baseline)',
@@ -64,14 +93,17 @@ function windowMetrics(equity, trades) {
 // Splits the history into non-overlapping, horizon-length windows (most recent first),
 // each preceded by at least WARMUP bars. Signals are checked on the chosen cadence at a
 // bar's close and executed at the next bar's open, so no decision uses future prices.
-export function backtestBars(bars, strategyKey, horizonYears, frequency = 'DAILY') {
+export function backtestBars(bars, strategyKey, horizonYears, frequency = 'DAILY', costBps = strategyConfig.costBps) {
+  if (![1, 2, 5].includes(Number(horizonYears))) throw new AppError('horizonYears must be 1, 2 or 5');
+  costBps = validateCostBps(costBps);
+  const costRate = costBps / 10_000;
   const strat = STRATEGIES[strategyKey];
-  if (!strat) throw new AppError(`Unknown strategy ${strategyKey}`);
+  if (!Object.hasOwn(STRATEGIES, strategyKey)) throw new AppError(`Unknown strategy ${strategyKey}`);
   const step = FREQUENCIES[frequency];
-  if (!step) throw new AppError(`Unknown frequency ${frequency}`);
+  if (!Object.hasOwn(FREQUENCIES, frequency)) throw new AppError(`Unknown frequency ${frequency}`);
   const close = bars.map((b) => b.close);
   const open = bars.map((b) => b.open);
-  const ind = strat.prepare(close);
+  const ind = strat.prepare(close, bars);
   const len = horizonYears * TRADING_DAYS;
   const windows = [];
 
@@ -80,15 +112,18 @@ export function backtestBars(bars, strategyKey, horizonYears, frequency = 'DAILY
     let cash = 1;
     let shares = 0;
     let trades = 0;
+    let costPaid = 0;
     let pending = null;
     const equity = [];
     for (let i = start; i <= end; i++) {
       if (pending === 'BUY' && shares === 0) {
-        shares = cash / open[i];
+        shares = cash / (open[i] * (1 + costRate));
+        costPaid += shares * open[i] * costRate;
         cash = 0;
         trades++;
       } else if (pending === 'SELL' && shares > 0) {
-        cash = shares * open[i];
+        costPaid += shares * open[i] * costRate;
+        cash = shares * open[i] * (1 - costRate);
         shares = 0;
         trades++;
       }
@@ -100,7 +135,7 @@ export function backtestBars(bars, strategyKey, horizonYears, frequency = 'DAILY
         else if (s === 'SELL' && shares > 0) pending = 'SELL';
       }
     }
-    windows.push({ from: bars[start].date, to: bars[end].date, ...windowMetrics(equity, trades) });
+    windows.push({ from: bars[start].date, to: bars[end].date, costPaid, ...windowMetrics(equity, trades) });
   }
   windows.reverse(); // chronological order for display
 
@@ -111,6 +146,7 @@ export function backtestBars(bars, strategyKey, horizonYears, frequency = 'DAILY
     rules: strat.rules,
     horizonYears,
     frequency,
+    costBps,
     windows,
     summary: windows.length
       ? {
@@ -122,6 +158,7 @@ export function backtestBars(bars, strategyKey, horizonYears, frequency = 'DAILY
           medianDrawdown: median(pick('maxDrawdown')),
           worstDrawdown: Math.min(...pick('maxDrawdown')),
           avgTrades: pick('trades').reduce((a, b) => a + b, 0) / windows.length,
+          avgCostPaid: pick('costPaid').reduce((a, b) => a + b, 0) / windows.length,
         }
       : null,
   };
@@ -134,24 +171,32 @@ export function scoreResult(summary, riskTolerance = 'MEDIUM') {
   return summary.medianSharpe + RISK_PENALTY[riskTolerance] * summary.worstDrawdown;
 }
 
-export function recommendFromBars(bars, horizonYears, riskTolerance = 'MEDIUM') {
+export function recommendFromBars(bars, horizonYears, riskTolerance = 'MEDIUM', costBps = strategyConfig.costBps) {
+  if (!Object.hasOwn(RISK_PENALTY, riskTolerance)) throw new AppError('riskTolerance must be LOW, MEDIUM or HIGH');
+  costBps = validateCostBps(costBps);
   const results = [];
   for (const key of Object.keys(STRATEGIES)) {
     const freqs = key === 'BUY_HOLD' ? ['DAILY'] : Object.keys(FREQUENCIES);
     for (const f of freqs) {
-      const r = backtestBars(bars, key, horizonYears, f);
+      const r = backtestBars(bars, key, horizonYears, f, costBps);
       if (r.summary) results.push({ ...r, score: scoreResult(r.summary, riskTolerance) });
     }
   }
   results.sort((a, b) => b.score - a.score);
   const best = results[0] ?? null;
+  const zeroCost = costBps > 0 && best ? recommendFromBars(bars, horizonYears, riskTolerance, 0) : null;
   const close = bars.map((b) => b.close);
   const currentSignals = Object.fromEntries(
-    Object.entries(STRATEGIES).map(([k, s]) => [k, s.signal(s.prepare(close), close.length - 1)]),
+    Object.entries(STRATEGIES).map(([k, s]) => [k, s.signal(s.prepare(close, bars), close.length - 1)]),
   );
   return {
     horizonYears,
     riskTolerance,
+    costBps,
+    costComparison: zeroCost ? {
+      zeroCostBest: zeroCost.best,
+      sameRuleZeroCost: backtestBars(bars, best.strategy, horizonYears, best.frequency, 0),
+    } : null,
     historyFrom: bars[0]?.date,
     historyTo: bars.at(-1)?.date,
     bars: bars.length,
@@ -164,18 +209,22 @@ export function recommendFromBars(bars, horizonYears, riskTolerance = 'MEDIUM') 
 
 const cache = new Map();
 
-export async function recommend(rawTicker, horizonYears, riskTolerance = 'MEDIUM') {
+export async function recommend(rawTicker, horizonYears, riskTolerance = 'MEDIUM', costBps = strategyConfig.costBps) {
   const ticker = normalizeTicker(rawTicker);
+  costBps = validateCostBps(costBps);
   if (![1, 2, 5].includes(Number(horizonYears))) throw new AppError('horizonYears must be 1, 2 or 5');
+  if (!Object.hasOwn(RISK_PENALTY, riskTolerance)) throw new AppError('riskTolerance must be LOW, MEDIUM or HIGH');
   await loadHistory(ticker);
   const bars = getBars(ticker);
-  const key = `${ticker}|${horizonYears}|${riskTolerance}|${bars.at(-1)?.date}|${bars.length}`;
+  const historyHash = createHash('sha256').update(JSON.stringify(bars)).digest('hex');
+  const key = `${ticker}|${horizonYears}|${riskTolerance}|${costBps}|${historyHash}`;
   if (cache.has(key)) return cache.get(key);
   if (bars.length < WARMUP + horizonYears * TRADING_DAYS) {
     throw new AppError(`NO_DATA: ${ticker} has only ${bars.length} bars, not enough for a ${horizonYears}-year window`, 422, 'NO_DATA');
   }
   const stock = getStock(ticker);
-  const result = { ticker, companyName: stock.company_name, sector: stock.sector, source: stock.source, ...recommendFromBars(bars, Number(horizonYears), riskTolerance) };
+  const result = { ticker, companyName: stock.company_name, sector: stock.sector, source: stock.source, ...recommendFromBars(bars, Number(horizonYears), riskTolerance, costBps) };
+  if (cache.size >= 128) cache.delete(cache.keys().next().value);
   cache.set(key, result);
   return result;
 }

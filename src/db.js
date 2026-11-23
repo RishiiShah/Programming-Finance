@@ -133,6 +133,21 @@ CREATE TABLE IF NOT EXISTS portfolio_snapshot (
   PRIMARY KEY (portfolio_id, at)
 );
 
+-- Simulated live market (Report #2): an intraday quote per ticker, anchored to the last
+-- real close. The engine moves these prices with market noise and order flow. The
+-- historical price_bar table is never modified by the simulation.
+CREATE TABLE IF NOT EXISTS sim_quote (
+  ticker      TEXT PRIMARY KEY REFERENCES stock(ticker),
+  price       REAL NOT NULL,
+  prev_close  REAL NOT NULL,
+  fair_price  REAL NOT NULL,
+  day_open    REAL NOT NULL,
+  day_high    REAL NOT NULL,
+  day_low     REAL NOT NULL,
+  volume      INTEGER NOT NULL DEFAULT 0,
+  updated_at  TEXT NOT NULL
+);
+
 -- News context (Report #1, Section 5, optional): headlines fetched from a search API,
 -- cached so the UI and the demo never depend on the network. Display-only: news never
 -- influences quotes, fills, backtests or scores.
@@ -148,8 +163,43 @@ CREATE TABLE IF NOT EXISTS news_item (
   PRIMARY KEY (ticker, position)
 );
 
+-- Grounded AI analyst brief (Report #2): an auditable cache of the facts packet and
+-- the narrated output. The brief is display-only; nothing reads this table for orders,
+-- quotes, fills, holdings or scores.
+CREATE TABLE IF NOT EXISTS ai_brief (
+  brief_id       INTEGER PRIMARY KEY,
+  scope          TEXT NOT NULL CHECK (scope IN ('STOCK','PORTFOLIO')),
+  subject        TEXT NOT NULL,
+  horizon        INTEGER,
+  risk           TEXT,
+  mode           TEXT NOT NULL CHECK (mode IN ('template','llm')),
+  facts_hash     TEXT NOT NULL,
+  model          TEXT,
+  prompt_version TEXT NOT NULL,
+  verified       INTEGER NOT NULL,
+  payload_json   TEXT NOT NULL,
+  created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_portfolio ON orders(portfolio_id);
+CREATE TABLE IF NOT EXISTS live_quote (
+  ticker TEXT NOT NULL,
+  captured_at TEXT NOT NULL,
+  as_of TEXT NOT NULL,
+  price REAL NOT NULL CHECK (price > 0),
+  prev_close REAL,
+  day_high REAL,
+  day_low REAL,
+  volume INTEGER,
+  currency TEXT NOT NULL,
+  session_start INTEGER NOT NULL,
+  session_end INTEGER NOT NULL,
+  source_url TEXT NOT NULL,
+  PRIMARY KEY (ticker, captured_at)
+);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_ai_brief_key ON ai_brief(facts_hash, mode, prompt_version);
+CREATE INDEX IF NOT EXISTS idx_ai_brief_subject ON ai_brief(scope, subject, created_at);
 `;
 
 let db = null;

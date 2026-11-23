@@ -1,7 +1,9 @@
 // Stock concept: metadata, up to 20 years of daily OHLCV, latest quote, resampling.
 import { q, tx } from '../db.js';
 import { AppError, log, normalizeTicker } from '../util.js';
-import { findUniverse } from '../universe.js';
+import { findUniverse, findBenchmark, isKnownTicker } from '../universe.js';
+import { getSimQuote, resetSimQuote } from './market.js';
+import { liveConfig, getLiveQuote } from './live.js';
 
 const DAY_MS = 86_400_000;
 const HISTORY_YEARS = 20;
@@ -15,7 +17,7 @@ export const stockConfig = {
 };
 
 function ensureStockRow(ticker, name, sector) {
-  const meta = findUniverse(ticker);
+  const meta = findUniverse(ticker) || findBenchmark(ticker);
   q.run(
     `INSERT INTO stock (ticker, company_name, sector) VALUES (?, ?, ?)
      ON CONFLICT(ticker) DO NOTHING`,
@@ -104,6 +106,8 @@ export function saveHistory(ticker, data, source) {
          company_name = COALESCE(?, company_name) WHERE ticker = ?`,
       data.lastPrice, data.lastQuoteAt, new Date().toISOString(), source, data.name ?? null, ticker,
     );
+    // Fresh daily data starts a new simulated session anchored to the latest close.
+    resetSimQuote(ticker, data.lastPrice, data.bars.at(-2)?.close ?? data.lastPrice);
   });
 }
 
@@ -128,7 +132,7 @@ export async function loadHistory(rawTicker, { force = false } = {}) {
   }
   if (!data) {
     if (count > 0) return { ticker, bars: count, source: s.source, cached: true };
-    if (stockConfig.source === 'yahoo' && !findUniverse(ticker)) {
+    if (stockConfig.source === 'yahoo' && !isKnownTicker(ticker)) {
       throw new AppError(`NO_DATA: could not load price history for ${ticker}`, 404, 'NO_DATA');
     }
     data = syntheticHistory(ticker);
@@ -181,10 +185,32 @@ export function resample(daily, interval = 'DAILY') {
   return out;
 }
 
-// Returns { status: OK | STALE | NO_DATA, price, asOf, source }. Orders never fill unless status is OK.
+// Returns { status: OK | STALE | NO_DATA, price, asOf, source }. Orders never fill unless
+// status is OK. With the simulated market on, the intraday sim_quote is the live price;
+// the daily bar source is kept as `underlyingSource` so simulated data is never confused
+// with market data.
 export function getQuote(rawTicker, now = new Date()) {
   const ticker = normalizeTicker(rawTicker);
+  if (liveConfig.enabled) return getLiveQuote(ticker, now);
   const s = q.get('SELECT last_price, last_quote_at, source FROM stock WHERE ticker = ?', ticker);
+  const sim = getSimQuote(ticker, now);
+  if (sim) {
+    return {
+      ticker,
+      status: 'OK',
+      price: sim.price,
+      asOf: sim.updatedAt,
+      source: 'simulated',
+      underlyingSource: s?.source ?? null,
+      anchorAsOf: s?.last_quote_at ?? null,
+      prevClose: sim.prevClose,
+      changePct: sim.changePct,
+      dayOpen: sim.dayOpen,
+      dayHigh: sim.dayHigh,
+      dayLow: sim.dayLow,
+      volume: sim.volume,
+    };
+  }
   if (!s || s.last_price == null || !s.last_quote_at) return { ticker, status: 'NO_DATA', price: null, asOf: null, source: s?.source ?? null };
   const ageDays = (now.getTime() - Date.parse(s.last_quote_at)) / DAY_MS;
   return {
@@ -200,4 +226,5 @@ export function getQuote(rawTicker, now = new Date()) {
 export function setQuote(ticker, price, at = new Date()) {
   ensureStockRow(ticker);
   q.run('UPDATE stock SET last_price = ?, last_quote_at = ? WHERE ticker = ?', price, at.toISOString(), ticker);
+  resetSimQuote(ticker, price, price, at);
 }

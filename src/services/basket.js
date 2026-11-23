@@ -4,6 +4,7 @@ import { q, tx } from '../db.js';
 import { fmtUsd, log, nowIso } from '../util.js';
 import { getQuote } from './stock.js';
 import { canFill, fillOrder, rejectOrder, settleFill, OrderRejected } from './orders.js';
+import { applyImpact, estimateImpact } from './market.js';
 
 export const basketConfig = {
   windowMs: Number(process.env.BASKET_WINDOW_SEC || 45) * 1000,
@@ -70,16 +71,15 @@ export function submitBasket(basketId, now = new Date()) {
     return q.get('SELECT * FROM basket WHERE basket_id = ?', basketId);
   }
 
-  const eligible = [];
+  let eligible = [];
   for (const m of members(basketId)) {
     const check = canFill(m, quote.price);
     if (check.ok) eligible.push(m);
     else rejectOrder(m.order_id, check.reason);
   }
 
-  const investors = new Set(eligible.map((m) => m.investor_id));
-  if (investors.size < 2) {
-    const reason = eligible.length ? 'Fewer than two investors at cutoff; orders processed individually' : 'No eligible members at cutoff';
+  // A pooled order is one aggregate trade, so it gets one shared post-impact price.
+  const processIndividually = (reason) => {
     q.run(`UPDATE basket SET status = 'FAILED', reason = ? WHERE basket_id = ?`, reason, basketId);
     log(`UC-7 Basket #${basketId}: ${reason}`);
     for (const m of eligible) {
@@ -87,17 +87,40 @@ export function submitBasket(basketId, now = new Date()) {
       fillOrder(m.order_id, quote.price, now);
     }
     return q.get('SELECT * FROM basket WHERE basket_id = ?', basketId);
+  };
+
+  if (new Set(eligible.map((m) => m.investor_id)).size < 2) {
+    return processIndividually(
+      eligible.length ? 'Fewer than two investors at cutoff; orders processed individually' : 'No eligible members at cutoff',
+    );
   }
+
+  let total = eligible.reduce((sum, m) => sum + m.quantity, 0);
+  let est = estimateImpact(b.ticker, b.side, total);
+  let fillPrice = est ? quote.price * (1 + est.signedImpact) : quote.price;
+
+  // Recheck at the shared post-impact price: a large basket can outrun a member's cash.
+  eligible = eligible.filter((m) => {
+    const check = canFill(m, fillPrice);
+    if (!check.ok) rejectOrder(m.order_id, check.reason);
+    return check.ok;
+  });
+  if (eligible.length === 0 || new Set(eligible.map((m) => m.investor_id)).size < 2) {
+    return processIndividually(
+      eligible.length ? 'Fewer than two investors after price impact; orders processed individually' : 'No eligible members at the post-impact price',
+    );
+  }
+
+  total = eligible.reduce((sum, m) => sum + m.quantity, 0);
+  est = estimateImpact(b.ticker, b.side, total);
+  fillPrice = est ? quote.price * (1 + est.signedImpact) : quote.price;
 
   try {
     tx(() => {
-      let total = 0;
-      for (const m of eligible) {
-        settleFill(m.order_id, quote.price, now);
-        total += m.quantity;
-      }
-      q.run(`UPDATE basket SET status = 'FILLED', fill_price = ?, total_quantity = ? WHERE basket_id = ?`, quote.price, total, basketId);
-      log(`UC-7 Basket #${basketId} FILLED: ${b.side} ${total} ${b.ticker} @ ${fmtUsd(quote.price)} across ${eligible.length} orders from ${investors.size} investors`);
+      for (const m of eligible) settleFill(m.order_id, fillPrice, now, { impact: false });
+      if (est) applyImpact(b.ticker, b.side, total, now, est);
+      q.run(`UPDATE basket SET status = 'FILLED', fill_price = ?, total_quantity = ? WHERE basket_id = ?`, fillPrice, total, basketId);
+      log(`UC-7 Basket #${basketId} FILLED: ${b.side} ${total} ${b.ticker} @ ${fmtUsd(fillPrice)} across ${eligible.length} orders from ${new Set(eligible.map((m) => m.investor_id)).size} investors`);
     });
   } catch (err) {
     if (!(err instanceof OrderRejected)) log(`Basket #${basketId} error: ${err.message}`, 'ERROR');

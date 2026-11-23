@@ -2,12 +2,14 @@
 // or more stocks, executed all-or-none. No short selling: weights >= 0 and sum to 1.
 import { q, tx } from '../db.js';
 import { AppError, fromCents, log, normalizeTicker, toCents } from '../util.js';
-import { getBars, getQuote, loadHistory } from './stock.js';
+import { getQuote, loadHistory } from './stock.js';
+import { refreshLiveQuote } from './live.js';
 import { getPortfolioRow, getHoldings } from './portfolio.js';
 import { placeOrder, settleFill, OrderRejected } from './orders.js';
 import { UNIVERSE } from '../universe.js';
+import { alignedReturns, covarianceMatrix, TRADING_DAYS } from './stats.js';
 
-const TRADING_DAYS = 252;
+export { covarianceMatrix as covariance } from './stats.js';
 
 // Euclidean projection onto the probability simplex {w >= 0, sum w = 1}.
 export function projectToSimplex(v) {
@@ -20,21 +22,6 @@ export function projectToSimplex(v) {
     if (u[j] - t > 0) theta = t;
   }
   return v.map((x) => Math.max(x - theta, 0));
-}
-
-export function covariance(returns) {
-  const k = returns.length;
-  const n = returns[0].length;
-  const means = returns.map((r) => r.reduce((a, b) => a + b, 0) / n);
-  const cov = Array.from({ length: k }, () => new Array(k).fill(0));
-  for (let a = 0; a < k; a++) {
-    for (let b = a; b < k; b++) {
-      let s = 0;
-      for (let t = 0; t < n; t++) s += (returns[a][t] - means[a]) * (returns[b][t] - means[b]);
-      cov[a][b] = cov[b][a] = s / (n - 1);
-    }
-  }
-  return cov;
 }
 
 const portfolioVariance = (w, cov) => w.reduce((s, wi, i) => s + wi * cov[i].reduce((t, c, j) => t + c * w[j], 0), 0);
@@ -54,26 +41,13 @@ export function minVarianceWeights(cov, iterations = 5000) {
   return w.map((x) => x / sum);
 }
 
-// Daily log returns over the last `windowDays` common trading dates.
-function alignedReturns(tickers, windowDays) {
-  const from = new Date(Date.now() - Math.ceil(windowDays * 1.6 + 30) * 86_400_000).toISOString().slice(0, 10);
-  const series = tickers.map((t) => new Map(getBars(t, { from }).map((b) => [b.date, b.close])));
-  const dates = [...series[0].keys()].filter((d) => series.every((s) => s.has(d))).sort().slice(-(windowDays + 1));
-  if (dates.length < Math.min(60, windowDays)) throw new AppError('NO_DATA: not enough overlapping history for these tickers', 422, 'NO_DATA');
-  return {
-    from: dates[0],
-    to: dates.at(-1),
-    returns: series.map((s) => dates.slice(1).map((d, i) => Math.log(s.get(d) / s.get(dates[i])))),
-  };
-}
-
 export async function optimize(rawTickers, windowDays = TRADING_DAYS) {
   const tickers = [...new Set(rawTickers.map(normalizeTicker))];
   if (tickers.length < 2) throw new AppError('A coupled investment needs at least two tickers');
   if (tickers.length > 10) throw new AppError('At most 10 legs');
   for (const t of tickers) await loadHistory(t);
   const { returns, from, to } = alignedReturns(tickers, Number(windowDays));
-  const cov = covariance(returns);
+  const cov = covarianceMatrix(returns);
   const weights = minVarianceWeights(cov);
   const eq = new Array(tickers.length).fill(1 / tickers.length);
   const annVol = (w) => Math.sqrt(portfolioVariance(w, cov) * TRADING_DAYS);
@@ -101,7 +75,7 @@ export async function findCandidates(portfolioId, windowDays = TRADING_DAYS, lim
   for (const t of pool) {
     try {
       const { returns } = alignedReturns([...base, t], Number(windowDays));
-      const cov = covariance(returns);
+      const cov = covarianceMatrix(returns);
       const k = base.length;
       const sdT = Math.sqrt(cov[k][k]);
       const avgCorr = base.reduce((s, _, i) => s + cov[i][k] / (Math.sqrt(cov[i][i]) * sdT), 0) / k;
@@ -117,6 +91,7 @@ export async function findCandidates(portfolioId, windowDays = TRADING_DAYS, lim
 // execute(): buy every leg at its current quote in one transaction, or none of them.
 export async function executeHedge({ portfolioId, tickers, amount, windowDays = TRADING_DAYS }, now = new Date()) {
   const plan = await optimize(tickers, windowDays);
+  for (const leg of plan.legs) await refreshLiveQuote(leg.ticker);
   const amountCents = toCents(Number(amount));
   if (!(amountCents > 0)) throw new AppError('Amount must be positive');
 

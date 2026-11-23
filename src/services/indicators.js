@@ -40,7 +40,7 @@ export function rsi(values, n = 14) {
   }
   gain /= n;
   loss /= n;
-  const val = () => (loss === 0 ? 100 : 100 - 100 / (1 + gain / loss));
+  const val = () => (loss === 0 ? gain === 0 ? 50 : 100 : 100 - 100 / (1 + gain / loss));
   out[n] = val();
   for (let i = n + 1; i < values.length; i++) {
     const d = values[i] - values[i - 1];
@@ -86,6 +86,183 @@ export function bollinger(values, n = 20, k = 2) {
     }
   }
   return { mid, upper, lower };
+}
+
+// ---------------------------------------------------------------------------
+// Report #2 trader indicators. Every function is causal and leaves warm-up
+// positions null, so the composite score and the Research page never look ahead.
+// ---------------------------------------------------------------------------
+
+export function trueRange(bars) {
+  const out = new Array(bars.length).fill(null);
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (i === 0) out[i] = b.high - b.low;
+    else {
+      const prev = bars[i - 1].close;
+      out[i] = Math.max(b.high - b.low, Math.abs(b.high - prev), Math.abs(b.low - prev));
+    }
+  }
+  return out;
+}
+
+// Wilder smoothed average true range.
+export function atr(bars, n = 14) {
+  const out = new Array(bars.length).fill(null);
+  if (bars.length < n) return out;
+  const tr = trueRange(bars);
+  let v = 0;
+  for (let i = 0; i < n; i++) v += tr[i];
+  v /= n;
+  out[n - 1] = v;
+  for (let i = n; i < bars.length; i++) {
+    v = (v * (n - 1) + tr[i]) / n;
+    out[i] = v;
+  }
+  return out;
+}
+
+// Wilder ADX with +DI / -DI. First ADX needs 2n bars because DI needs n bars to smooth.
+export function adx(bars, n = 14) {
+  const len = bars.length;
+  const plusDI = new Array(len).fill(null);
+  const minusDI = new Array(len).fill(null);
+  const adxLine = new Array(len).fill(null);
+  if (len < 2 * n) return { adx: adxLine, plusDI, minusDI };
+
+  const plusDM = new Array(len).fill(0);
+  const minusDM = new Array(len).fill(0);
+  const tr = trueRange(bars);
+  for (let i = 1; i < len; i++) {
+    const up = bars[i].high - bars[i - 1].high;
+    const down = bars[i - 1].low - bars[i].low;
+    plusDM[i] = up > down && up > 0 ? up : 0;
+    minusDM[i] = down > up && down > 0 ? down : 0;
+  }
+
+  let sp = 0;
+  let sm = 0;
+  let st = 0;
+  for (let i = 1; i <= n; i++) {
+    sp += plusDM[i];
+    sm += minusDM[i];
+    st += tr[i];
+  }
+  const record = (i) => {
+    const p = st > 0 ? (100 * sp) / st : 0;
+    const m = st > 0 ? (100 * sm) / st : 0;
+    plusDI[i] = p;
+    minusDI[i] = m;
+    return p + m > 0 ? (100 * Math.abs(p - m)) / (p + m) : 0;
+  };
+  const dx = new Array(len).fill(null);
+  dx[n] = record(n);
+  for (let i = n + 1; i < len; i++) {
+    sp = sp - sp / n + plusDM[i];
+    sm = sm - sm / n + minusDM[i];
+    st = st - st / n + tr[i];
+    dx[i] = record(i);
+  }
+
+  let sum = 0;
+  for (let i = n; i < 2 * n; i++) sum += dx[i] ?? 0;
+  let prev = sum / n;
+  adxLine[2 * n - 1] = prev;
+  for (let i = 2 * n; i < len; i++) {
+    prev = (prev * (n - 1) + (dx[i] ?? 0)) / n;
+    adxLine[i] = prev;
+  }
+  return { adx: adxLine, plusDI, minusDI };
+}
+
+// Stochastic oscillator: %K then a simple moving average for %D.
+export function stochastic(bars, k = 14, d = 3) {
+  const len = bars.length;
+  const kLine = new Array(len).fill(null);
+  const dLine = new Array(len).fill(null);
+  for (let i = k - 1; i < len; i++) {
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let j = i - k + 1; j <= i; j++) {
+      hi = Math.max(hi, bars[j].high);
+      lo = Math.min(lo, bars[j].low);
+    }
+    kLine[i] = hi === lo ? 50 : ((bars[i].close - lo) / (hi - lo)) * 100;
+  }
+  for (let i = k - 1 + d - 1; i < len; i++) {
+    let s = 0;
+    for (let j = i - d + 1; j <= i; j++) s += kLine[j];
+    dLine[i] = s / d;
+  }
+  return { k: kLine, d: dLine };
+}
+
+// On-balance volume: cumulative volume signed by the close-to-close direction.
+export function obv(bars) {
+  const out = new Array(bars.length).fill(0);
+  for (let i = 1; i < bars.length; i++) {
+    const dir = Math.sign(bars[i].close - bars[i - 1].close);
+    out[i] = out[i - 1] + dir * (bars[i].volume || 0);
+  }
+  return out;
+}
+
+export function roc(values, n = 20) {
+  const out = new Array(values.length).fill(null);
+  for (let i = n; i < values.length; i++) {
+    if (values[i - n]) out[i] = (values[i] / values[i - n] - 1) * 100;
+  }
+  return out;
+}
+
+// Rolling volume-weighted average price using the typical price (H + L + C) / 3.
+export function vwap(bars, n = 20) {
+  const out = new Array(bars.length).fill(null);
+  for (let i = n - 1; i < bars.length; i++) {
+    let pv = 0;
+    let vol = 0;
+    for (let j = i - n + 1; j <= i; j++) {
+      const b = bars[j];
+      const typical = (b.high + b.low + b.close) / 3;
+      pv += typical * (b.volume || 0);
+      vol += b.volume || 0;
+    }
+    out[i] = vol > 0 ? pv / vol : null;
+  }
+  return out;
+}
+
+export function donchian(bars, n = 20) {
+  const high = new Array(bars.length).fill(null);
+  const low = new Array(bars.length).fill(null);
+  for (let i = n - 1; i < bars.length; i++) {
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let j = i - n + 1; j <= i; j++) {
+      hi = Math.max(hi, bars[j].high);
+      lo = Math.min(lo, bars[j].low);
+    }
+    high[i] = hi;
+    low[i] = lo;
+  }
+  return { high, low };
+}
+
+// Rolling annualized standard deviation of daily log returns.
+export function realizedVol(values, n = 20) {
+  const out = new Array(values.length).fill(null);
+  if (values.length <= n) return out;
+  const rets = new Array(values.length).fill(null);
+  for (let i = 1; i < values.length; i++) rets[i] = Math.log(values[i] / values[i - 1]);
+  for (let i = n; i < values.length; i++) {
+    let m = 0;
+    for (let j = i - n + 1; j <= i; j++) m += rets[j];
+    m /= n;
+    let v = 0;
+    for (let j = i - n + 1; j <= i; j++) v += (rets[j] - m) ** 2;
+    out[i] = Math.sqrt(v / (n - 1)) * Math.sqrt(252);
+  }
+  return out;
 }
 
 // Interpret the latest value of each indicator as BUY / SELL / HOLD (or NO_DATA during warm-up).

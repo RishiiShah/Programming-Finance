@@ -4,10 +4,11 @@ import { initDb, q } from '../src/db.js';
 import { loadHistory } from '../src/services/stock.js';
 import { register } from '../src/services/investor.js';
 import { createPortfolio } from '../src/services/portfolio.js';
-import { UNIVERSE } from '../src/universe.js';
+import { UNIVERSE, BENCHMARKS } from '../src/universe.js';
 
 initDb();
-for (const u of UNIVERSE) {
+const tickers = [...UNIVERSE, ...BENCHMARKS];
+for (const u of tickers) {
   try {
     await loadHistory(u.ticker);
   } catch (err) {
