@@ -226,5 +226,5 @@ export function getQuote(rawTicker, now = new Date()) {
 export function setQuote(ticker, price, at = new Date()) {
   ensureStockRow(ticker);
   q.run('UPDATE stock SET last_price = ?, last_quote_at = ? WHERE ticker = ?', price, at.toISOString(), ticker);
-  resetSimQuote(ticker, price, price, at);
+  resetSimQuote(ticker, price, price, at, { force: true });
 }

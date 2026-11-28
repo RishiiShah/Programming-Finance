@@ -94,8 +94,13 @@ CREATE TABLE IF NOT EXISTS orders (
   ticker               TEXT NOT NULL,
   side                 TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
   quantity             INTEGER NOT NULL CHECK (quantity > 0),
-  type                 TEXT NOT NULL CHECK (type IN ('MARKET','LIMIT')),
+  type                 TEXT NOT NULL CHECK (type IN ('MARKET','LIMIT','STOP')),
   limit_price          REAL CHECK (limit_price IS NULL OR limit_price > 0),
+  -- STOP orders wait until the quote crosses stop_price, then fill at the market price.
+  stop_price           REAL CHECK (stop_price IS NULL OR stop_price > 0),
+  -- Optional stop-loss attached to a BUY: a SELL STOP at this price is placed when it fills.
+  stop_loss_price      REAL CHECK (stop_loss_price IS NULL OR stop_loss_price > 0),
+  parent_order_id      INTEGER REFERENCES orders(order_id),
   status               TEXT NOT NULL CHECK (status IN ('PENDING','BASKETED','FILLED','REJECTED','CANCELLED')),
   reserved_cash_cents  INTEGER NOT NULL DEFAULT 0,
   reserved_shares      INTEGER NOT NULL DEFAULT 0,
@@ -146,6 +151,27 @@ CREATE TABLE IF NOT EXISTS sim_quote (
   day_low     REAL NOT NULL,
   volume      INTEGER NOT NULL DEFAULT 0,
   updated_at  TEXT NOT NULL
+);
+
+-- Practice market state (one row): current mood, simulated trading day and tick within it.
+CREATE TABLE IF NOT EXISTS sim_market (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  mood        TEXT NOT NULL,
+  mood_day    INTEGER NOT NULL,
+  day         INTEGER NOT NULL,
+  day_tick    INTEGER NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
+-- Simulated news and mood changes in the practice market (display only, last 200 kept).
+CREATE TABLE IF NOT EXISTS sim_event (
+  id        INTEGER PRIMARY KEY,
+  at        TEXT NOT NULL,
+  sim_day   INTEGER NOT NULL,
+  ticker    TEXT,
+  kind      TEXT NOT NULL CHECK (kind IN ('NEWS','SHOCK','MOOD')),
+  move      REAL NOT NULL,
+  headline  TEXT NOT NULL
 );
 
 -- News context (Report #1, Section 5, optional): headlines fetched from a search API,
@@ -212,7 +238,37 @@ export function initDb(file = process.env.DB_FILE || 'data/papertrade.db') {
   db.exec('PRAGMA foreign_keys = ON;');
   if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  migrateOrdersForStops(db);
   return db;
+}
+
+// Databases created before stop orders have `type IN ('MARKET','LIMIT')` and no stop
+// columns. SQLite cannot change a CHECK constraint in place, so the table is rebuilt once
+// (SQLite's documented 12-step procedure), keeping every order and its id.
+function migrateOrdersForStops(d) {
+  const row = d.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'orders'`).get();
+  if (!row || row.sql.includes(`'STOP'`)) return;
+  const create = SCHEMA.match(/CREATE TABLE IF NOT EXISTS orders \(([\s\S]*?)\n\);/)[1];
+  const oldCols = d.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
+  d.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    d.exec('BEGIN IMMEDIATE');
+    d.exec(`CREATE TABLE orders_new (${create}\n);`);
+    const cols = oldCols.join(', ');
+    d.exec(`INSERT INTO orders_new (${cols}) SELECT ${cols} FROM orders;`);
+    d.exec('DROP TABLE orders;');
+    d.exec('ALTER TABLE orders_new RENAME TO orders;');
+    d.exec('CREATE INDEX IF NOT EXISTS idx_orders_portfolio ON orders(portfolio_id);');
+    d.exec('CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);');
+    const bad = d.prepare('PRAGMA foreign_key_check').all();
+    if (bad.length) throw new Error(`foreign key check failed after orders migration (${bad.length} rows)`);
+    d.exec('COMMIT');
+  } catch (err) {
+    d.exec('ROLLBACK');
+    throw err;
+  } finally {
+    d.exec('PRAGMA foreign_keys = ON;');
+  }
 }
 
 export function getDb() {

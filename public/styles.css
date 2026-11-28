@@ -43,6 +43,8 @@
 }
 
 * { box-sizing: border-box; }
+/* Classes like .field set display:flex, which would otherwise un-hide [hidden] elements. */
+[hidden] { display: none !important; }
 html, body { margin: 0; }
 body {
   background: var(--bg);
@@ -108,6 +110,32 @@ button {
   border-radius: 7px; padding: 7px 14px; font-weight: 500; cursor: pointer;
 }
 button.ghost { background: transparent; color: var(--accent); }
+
+/* Stop-loss controls (Trade form) */
+.stop-loss { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; }
+.stop-loss .check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); padding-bottom: 7px; cursor: pointer; }
+.stop-loss-inputs { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.sl-presets { display: flex; gap: 6px; padding-bottom: 4px; }
+#stopHint { margin: 0; max-width: 60ch; }
+
+/* Ticker typeahead (Trade form) */
+.ac { position: relative; }
+.ac-list {
+  position: absolute; top: 100%; left: 0; z-index: 20; margin: 4px 0 0; padding: 4px; list-style: none;
+  width: min(380px, calc(100vw - 32px)); max-height: 320px; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); font-size: 13px; color: var(--ink);
+}
+.ac-list [role=option] {
+  display: grid; grid-template-columns: 64px 1fr auto; gap: 10px; align-items: center;
+  padding: 7px 8px; border-radius: 6px; cursor: pointer;
+}
+.ac-list [role=option]:hover, .ac-list [aria-selected=true] { background: var(--accent-soft); }
+.ac-ticker { font: 500 13px var(--mono); }
+.ac-name { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ac-tag { color: var(--ink-3); font-size: 11px; }
+.ac-list mark { background: none; color: var(--accent); font-weight: 600; }
+.ac-empty { padding: 7px 8px; color: var(--ink-3); font-size: 12px; }
 button.small { padding: 3px 9px; font-size: 12px; }
 button.danger { border-color: var(--neg); color: var(--neg); background: transparent; }
 button:disabled { opacity: 0.5; cursor: progress; }
@@ -150,6 +178,15 @@ td.num, th.num { text-align: right; font-family: var(--mono); }
   70% { box-shadow: 0 0 0 7px rgba(47, 143, 91, 0); }
   100% { box-shadow: 0 0 0 0 rgba(47, 143, 91, 0); }
 }
+.mood-line { margin: 0 0 12px; font-size: 13px; }
+.mood { display: inline-block; padding: 2px 10px; border-radius: 99px; font: 600 12px var(--mono); background: var(--hold-bg); color: var(--ink-2); }
+.mood.BULL { background: var(--buy-bg); color: var(--pos); }
+.mood.BEAR { background: var(--sell-bg); color: var(--neg); }
+.mood.VOLATILE { background: var(--sell-bg); color: var(--warn); }
+#liveNews h3 { font-size: 13px; margin: 16px 0 6px; }
+.sim-news { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.sim-news li { display: grid; grid-template-columns: 56px 1fr auto; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); }
+.sim-news li:first-child { border-top: 0; }
 .movers { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
 .mover { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); min-width: 0; }
 .mover .t { font: 600 13px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

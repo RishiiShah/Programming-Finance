@@ -26,14 +26,16 @@ export const getOrder = (orderId) => {
 
 function insertOrder(o, status, extra = {}) {
   const { lastInsertRowid } = q.run(
-    `INSERT INTO orders (portfolio_id, ticker, side, quantity, type, limit_price, status,
-       reserved_cash_cents, reserved_shares, hedge_id, reject_reason)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-    o.portfolioId, o.ticker, o.side, o.quantity, o.type, o.limitPrice, status,
-    extra.reservedCash ?? 0, extra.reservedShares ?? 0, o.hedgeId, extra.reason ?? null,
+    `INSERT INTO orders (portfolio_id, ticker, side, quantity, type, limit_price, stop_price, stop_loss_price,
+       parent_order_id, status, reserved_cash_cents, reserved_shares, hedge_id, reject_reason)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    o.portfolioId, o.ticker, o.side, o.quantity, o.type, o.limitPrice, o.stopPrice, o.stopLossPrice,
+    o.parentOrderId, status, extra.reservedCash ?? 0, extra.reservedShares ?? 0, o.hedgeId, extra.reason ?? null,
   );
   return Number(lastInsertRowid);
 }
+
+const optionalPrice = (v) => (v == null || v === '' ? null : Number(v));
 
 function validate(input) {
   const o = {
@@ -42,20 +44,41 @@ function validate(input) {
     side: String(input.side || '').toUpperCase(),
     quantity: Number(input.quantity),
     type: String(input.type || 'MARKET').toUpperCase(),
-    limitPrice: input.limitPrice == null || input.limitPrice === '' ? null : Number(input.limitPrice),
+    limitPrice: optionalPrice(input.limitPrice),
+    stopPrice: optionalPrice(input.stopPrice),
+    stopLossPrice: optionalPrice(input.stopLossPrice),
+    parentOrderId: input.parentOrderId ?? null,
     hedgeId: input.hedgeId ?? null,
   };
   if (!['BUY', 'SELL'].includes(o.side)) throw new AppError('side must be BUY or SELL');
   if (!Number.isInteger(o.quantity) || o.quantity <= 0) throw new AppError('quantity must be a positive whole number of shares');
-  if (!['MARKET', 'LIMIT'].includes(o.type)) throw new AppError('type must be MARKET or LIMIT');
+  if (!['MARKET', 'LIMIT', 'STOP'].includes(o.type)) throw new AppError('type must be MARKET, LIMIT or STOP');
   if (o.type === 'LIMIT' && !(o.limitPrice > 0)) throw new AppError('LIMIT orders need a positive limitPrice');
-  if (o.type === 'MARKET') o.limitPrice = null;
+  if (o.type === 'STOP' && !(o.stopPrice > 0)) throw new AppError('STOP orders need a positive stopPrice');
+  if (o.type !== 'LIMIT') o.limitPrice = null;
+  if (o.type !== 'STOP') o.stopPrice = null;
+  if (o.stopLossPrice != null) {
+    if (!(o.stopLossPrice > 0)) throw new AppError('stopLossPrice must be a positive price');
+    if (o.side !== 'BUY' || o.type === 'STOP' || o.hedgeId != null) throw new AppError('A stop-loss can only be attached to a MARKET or LIMIT buy');
+    if (o.type === 'LIMIT' && o.stopLossPrice >= o.limitPrice) {
+      throw new AppError(`Stop-loss ${fmtUsd(o.stopLossPrice)} must be below the limit price ${fmtUsd(o.limitPrice)}`);
+    }
+  }
   return o;
+}
+
+// A STOP order triggers once the market crosses its stop price: a SELL stop when the
+// price falls to or below it (a stop-loss), a BUY stop when it rises to or above it.
+export function stopTriggered(o, price) {
+  return o.type === 'STOP' && (o.side === 'SELL' ? price <= o.stop_price : price >= o.stop_price);
 }
 
 // UC-5. Returns the stored order. Business rejections are recorded as REJECTED orders
 // (with no reservation) unless throwOnReject is set, which hedges use to roll back all legs.
-export function placeOrder(input, { now = new Date(), throwOnReject = false, allowBasket = true } = {}) {
+// `fromParent` marks a stop-loss created by its filled buy: it skips the "stop must be on
+// the right side of the current price" check, because the price may already have moved
+// through the stop during the buy, in which case the next engine cycle triggers it.
+export function placeOrder(input, { now = new Date(), throwOnReject = false, allowBasket = true, fromParent = false } = {}) {
   const o = validate(input);
   return tx(() => {
     const p = getPortfolioRow(o.portfolioId);
@@ -66,13 +89,32 @@ export function placeOrder(input, { now = new Date(), throwOnReject = false, all
       return getOrder(id);
     };
 
+    // STOP orders and MARKET buys with a stop-loss need a current price to check against.
+    let quote = null;
+    if (o.type === 'STOP' || (o.side === 'BUY' && o.type === 'MARKET')) {
+      quote = getQuote(o.ticker, now);
+      if (quote.status !== 'OK') return reject(`${quote.status}: no valid quote for ${o.ticker}`);
+    }
+    if (o.type === 'STOP' && !fromParent) {
+      if (o.side === 'SELL' && o.stopPrice >= quote.price) {
+        return reject(`STOP_PRICE: a sell stop must be below the current price ${fmtUsd(quote.price)} (it sells if the price falls to ${fmtUsd(o.stopPrice)})`);
+      }
+      if (o.side === 'BUY' && o.stopPrice <= quote.price) {
+        return reject(`STOP_PRICE: a buy stop must be above the current price ${fmtUsd(quote.price)} (it buys if the price rises to ${fmtUsd(o.stopPrice)})`);
+      }
+    }
+    if (o.stopLossPrice != null && o.type === 'MARKET' && o.stopLossPrice >= quote.price) {
+      return reject(`STOP_PRICE: the stop-loss must be below the current price ${fmtUsd(quote.price)}`);
+    }
+
     let reservedCash = 0;
     let reservedShares = 0;
     if (o.side === 'BUY') {
       if (o.type === 'MARKET') {
-        const quote = getQuote(o.ticker, now);
-        if (quote.status !== 'OK') return reject(`${quote.status}: no valid quote for ${o.ticker}`);
         reservedCash = Math.ceil(o.quantity * quote.price * 100 * (1 + orderConfig.marketBuyBuffer));
+      } else if (o.type === 'STOP') {
+        // A triggered buy stop fills at the market, so hold the buffer above the stop too.
+        reservedCash = Math.ceil(o.quantity * o.stopPrice * 100 * (1 + orderConfig.marketBuyBuffer));
       } else {
         reservedCash = Math.ceil(o.quantity * o.limitPrice * 100);
       }
@@ -91,7 +133,10 @@ export function placeOrder(input, { now = new Date(), throwOnReject = false, all
 
     const id = insertOrder(o, 'PENDING', { reservedCash, reservedShares });
     const reserveText = o.side === 'BUY' ? `${fmtUsd(fromCents(reservedCash))} reserved` : `${reservedShares} shares reserved`;
-    log(`UC-5 Order #${id} PENDING: ${o.side} ${o.quantity} ${o.ticker} ${o.type}${o.limitPrice ? ' @ ' + fmtUsd(o.limitPrice) : ''} (${reserveText})`);
+    const priceText = o.limitPrice ? ' @ ' + fmtUsd(o.limitPrice) : o.stopPrice ? ' stop ' + fmtUsd(o.stopPrice) : '';
+    const slText = o.stopLossPrice ? `, stop-loss ${fmtUsd(o.stopLossPrice)} after fill` : '';
+    const parentText = o.parentOrderId ? ` — stop-loss for order #${o.parentOrderId}` : '';
+    log(`UC-5 Order #${id} PENDING: ${o.side} ${o.quantity} ${o.ticker} ${o.type}${priceText} (${reserveText}${slText})${parentText}`);
 
     // Only plain MARKET orders are eligible for cross-investor baskets.
     if (allowBasket && o.type === 'MARKET' && o.hedgeId == null) addOrderToBasket(getOrder(id), now);
@@ -169,9 +214,10 @@ export function settleFill(orderId, price, now = new Date(), { impact = true } =
   if (!(price > 0)) throw new OrderRejected('Invalid fill price');
 
   const est = impact ? estimateImpact(o.ticker, o.side, o.quantity) : null;
-  // MARKET orders pay the price they move the market to. LIMIT orders keep their limit
-  // semantics and execute at the resting price; the impact still moves the quote after.
-  const fillPrice = est && o.type === 'MARKET' ? price * (1 + est.signedImpact) : price;
+  // MARKET orders (and triggered STOPs, which become market orders) pay the price they
+  // move the market to. LIMIT orders keep their limit semantics and execute at the
+  // resting price; the impact still moves the quote after.
+  const fillPrice = est && o.type !== 'LIMIT' ? price * (1 + est.signedImpact) : price;
   if (!(fillPrice > 0)) throw new OrderRejected('Invalid fill price');
   const check = canFill(o, fillPrice);
   if (!check.ok) throw new OrderRejected(check.reason);
@@ -201,8 +247,18 @@ export function settleFill(orderId, price, now = new Date(), { impact = true } =
     fillPrice, nowIso(now), nowIso(now), orderId,
   );
   if (res.changes !== 1) throw new AppError(`Order ${orderId} changed concurrently`, 409, 'CONFLICT');
-  log(`Order #${orderId} FILLED: ${o.side} ${o.quantity} ${o.ticker} @ ${fmtUsd(fillPrice)} = ${fmtUsd(fromCents(amount))}`);
+  const stopNote = o.type === 'STOP'
+    ? ` (stop ${fmtUsd(o.stop_price)} triggered${o.side === 'SELL' && fillPrice < o.stop_price ? `; filled ${fmtUsd(o.stop_price - fillPrice)} below the stop` : ''})`
+    : '';
+  log(`Order #${orderId} FILLED: ${o.side} ${o.quantity} ${o.ticker} @ ${fmtUsd(fillPrice)} = ${fmtUsd(fromCents(amount))}${stopNote}`);
   if (est) applyImpact(o.ticker, o.side, o.quantity, now, est);
+  // An attached stop-loss becomes a real SELL STOP for the shares just bought.
+  if (o.side === 'BUY' && o.stop_loss_price != null) {
+    placeOrder(
+      { portfolioId: o.portfolio_id, ticker: o.ticker, side: 'SELL', quantity: o.quantity, type: 'STOP', stopPrice: o.stop_loss_price, parentOrderId: o.order_id },
+      { now, allowBasket: false, fromParent: true },
+    );
+  }
   // Record the post-trade equity point in the same transaction as the fill, so the
   // dashboard line never disagrees with the balances it is drawn next to.
   snapshotPortfolio(o.portfolio_id, now);
@@ -237,6 +293,9 @@ export function presentOrder(o) {
     quantity: o.quantity,
     type: o.type,
     limitPrice: o.limit_price,
+    stopPrice: o.stop_price ?? null,
+    stopLossPrice: o.stop_loss_price ?? null,
+    parentOrderId: o.parent_order_id ?? null,
     status: o.status,
     reservedCash: fromCents(o.reserved_cash_cents),
     reservedShares: o.reserved_shares,

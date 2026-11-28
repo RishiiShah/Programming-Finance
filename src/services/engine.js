@@ -4,7 +4,7 @@ import { q } from '../db.js';
 import { log } from '../util.js';
 import { getQuote } from './stock.js';
 import { dueBaskets, submitBasket } from './basket.js';
-import { fillOrder } from './orders.js';
+import { fillOrder, stopTriggered } from './orders.js';
 import { snapshotAll, SNAPSHOT_MIN_INTERVAL_MS } from './portfolio.js';
 import { pruneNews } from './news.js';
 import { marketConfig, marketTick } from './market.js';
@@ -35,11 +35,15 @@ export function runCycle(now = new Date(), { force = false } = {}) {
     }
     const marketable =
       o.type === 'MARKET' ||
-      (o.side === 'BUY' && quote.price <= o.limit_price) ||
-      (o.side === 'SELL' && quote.price >= o.limit_price);
+      (o.type === 'STOP' && stopTriggered(o, quote.price)) ||
+      (o.type === 'LIMIT' && o.side === 'BUY' && quote.price <= o.limit_price) ||
+      (o.type === 'LIMIT' && o.side === 'SELL' && quote.price >= o.limit_price);
     if (!marketable) {
       result.ordersWaiting++;
       continue;
+    }
+    if (o.type === 'STOP') {
+      log(`Stop order #${o.order_id} triggered: ${o.ticker} at ${quote.price.toFixed(2)} crossed the stop ${o.stop_price.toFixed(2)}; ${o.side} ${o.quantity} at market`);
     }
     const filled = fillOrder(o.order_id, quote.price, now);
     if (filled.status === 'FILLED') result.ordersFilled++;

@@ -14,6 +14,7 @@ import { recommend, validateCostBps, STRATEGIES, FREQUENCIES } from './services/
 import { runSimulation } from './services/simulation.js';
 import { INDICATORS, atr, adx, stochastic, obv, vwap, donchian } from './services/indicators.js';
 import * as news from './services/news.js';
+import { searchTickers } from './services/search.js';
 import * as market from './services/market.js';
 import * as analytics from './services/analytics.js';
 import * as risk from './services/risk.js';
@@ -60,6 +61,8 @@ export function createApp() {
 
   // Stocks + indicators
   api.get('/universe', (req, res) => res.json(UNIVERSE));
+  // Trade-form typeahead: local universe/cached tickers plus Yahoo symbol search.
+  api.get('/stocks/search', async (req, res) => res.json(await searchTickers(req.query.q, { limit: req.query.limit })));
   api.get('/market/status', (req, res) => res.json(liveConfig.enabled
     ? { enabled: true, source: 'yahoo-live', tickMs: liveConfig.pollMs, note: 'External Yahoo snapshots; may be delayed. Regular-session price when closed.' }
     : market.getMarketStatus()));

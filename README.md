@@ -106,6 +106,46 @@ cross-investor baskets. All synthetic and simulated data are labelled. Neither i
 part of the submitted external-quote CSV. Tests mock network requests and use fresh
 in-memory databases; they do not modify your portfolio database.
 
+### Stop orders and stop-losses
+
+Trade offers a third order type, **STOP**. A sell stop waits until the price falls to
+or below the stop price, then sells at the market; a buy stop waits until the price
+rises to or above it, then buys at the market. A stop must start on the correct side
+of the current price. Because it becomes a market order, a fast drop or gap can fill
+it below the stop; the console notes how far. A sell stop reserves its shares and a
+buy stop reserves cash at the stop price plus the 2% market buffer.
+
+A MARKET or LIMIT buy can carry an optional **stop-loss** (`stopLossPrice`, below the
+buy price). Nothing is placed until the buy fills; the same transaction then creates
+a SELL STOP for those shares, linked by `parent_order_id`. If the price already fell
+through the stop before the buy filled, the stop triggers on the next engine cycle.
+Cancel the stop first to sell those shares another way.
+API: `POST /api/orders` with `{"type":"STOP","side":"SELL","stopPrice":90,...}` or
+`{"type":"MARKET","side":"BUY","stopLossPrice":92,...}`. Older databases are migrated
+automatically on start (orders are kept).
+
+### Practice market (learn to trade with real uncertainty)
+
+```bash
+npm run practice   # http://localhost:3000, random practice prices, 10 s basket window
+```
+
+With live quotes off, the simulated market defaults to **practice** mode
+(`MARKET_SIM_MODE=practice`; `anchored` restores the earlier small wiggle around the
+last close). Prices follow a random walk using each stock's own one-year historical
+volatility. A shared market factor makes stocks move together, so a whole portfolio
+can fall at once. Random market moods (calm, bull run, bear market, volatile) change
+the drift and size of moves, and occasional simulated company news (±2–8%) and
+market-wide shocks (±3–7%) jump prices. Nothing pulls prices back to the real close,
+so trades can end in profit or at a real loss. In a 500-run check over ten simulated
+days, about half of five-stock portfolios lost money (typical range −8% to +8%).
+
+Simulated time is fast: one trading day every `MARKET_SIM_TICKS_PER_DAY` ticks
+(default 12, about a minute). The Dashboard shows the mood, simulated day and a
+news feed, and the equity line turns red below the starting cash. Historical bars,
+backtests and the strategy advisor are unchanged. `GET /api/market/live` includes a
+`practice` object (mood, day, recent events).
+
 ## Methods and validation
 
 SMA 50/200, EMA20, RSI14, MACD12/26/9 and Bollinger20/2 provide technical signals.
@@ -344,6 +384,7 @@ order, fill, quote, holding or strategy score. News headlines remain context onl
 | `POST` | `/api/orders`, `POST /api/orders/:id/cancel` | UC-5 place / cancel |
 | `POST` | `/api/hedges/optimize`, `/api/hedges`, `/api/hedges/:id/unwind` | UC-6 coupled investment |
 | `GET` | `/api/stocks/:ticker/quote`, `/chart`, `/news` | quote freshness, indicator panel, optional headlines |
+| `GET` | `/api/stocks/search?q=AA&limit=10` | Trade typeahead: universe and cached tickers plus Yahoo US stock/ETF search (`TICKER_SEARCH=off` for local only) |
 | `GET` | `/api/stocks/:ticker/analytics?horizon=&risk=&bench=` | Report #2 trader analytics, levels, sizing |
 | `GET` | `/api/stocks/:ticker/brief?horizon=&risk=&mode=&force=1` | grounded brief plus its facts packet |
 | `GET` | `/api/portfolios/:id/risk?window=252&bench=SPY` | beta, volatility, VaR, heat, stress, correlations |

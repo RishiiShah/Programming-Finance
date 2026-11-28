@@ -223,6 +223,13 @@ function holdingsRows(holdings) {
     <td>${h.source === 'simulated' ? '<span class="pill SIM">SIM</span>' : pill(h.quoteStatus)}${h.marketState ? `<div class="muted">${esc(h.marketState)}</div>` : ''}</td></tr>`).join('');
 }
 
+function holdingsSection(holdings) {
+  return holdings.length ? `<div class="table-wrap"><table>
+    <thead><tr><th>Ticker</th><th class="num">Shares</th><th class="num">Avg cost</th><th class="num">Last</th><th class="num">Value</th><th class="num">Unrealized</th><th>Quote</th></tr></thead>
+    <tbody id="holdingsBody">${holdingsRows(holdings)}</tbody></table></div>`
+    : '<div class="empty">No positions yet. Try <a href="#suggestions">Suggestions</a> or <a href="#trade">Trade</a>.</div>';
+}
+
 function equityLabelFor(hist) {
   const span = hist.length > 1 ? Date.parse(hist.at(-1).at) - Date.parse(hist[0].at) : 0;
   return (iso) => {
@@ -243,7 +250,30 @@ function renderMovers(live) {
     if (meta) meta.textContent = 'simulation off';
     return;
   }
-  if (meta) meta.textContent = `tick ${(live.tickMs / 1000).toFixed(0)}s · ${live.updatedAt ? new Date(live.updatedAt).toLocaleTimeString() : 'waiting'}`;
+  const pr = live.practice;
+  if (meta) {
+    meta.textContent = pr
+      ? `simulated day ${pr.simDay} · 1 day ≈ ${Math.round(pr.secondsPerDay)}s · ${live.updatedAt ? new Date(live.updatedAt).toLocaleTimeString() : 'waiting'}`
+      : `tick ${(live.tickMs / 1000).toFixed(0)}s · ${live.updatedAt ? new Date(live.updatedAt).toLocaleTimeString() : 'waiting'}`;
+  }
+  const moodEl = $('#liveMood');
+  if (moodEl) {
+    moodEl.hidden = !pr;
+    if (pr) moodEl.innerHTML = `<span class="mood ${esc(pr.mood)}">${esc(pr.moodLabel)}</span> <span class="muted">${esc(pr.moodNote)} Since day ${pr.moodSinceDay}.</span>`;
+  }
+  const newsEl = $('#liveNews');
+  if (newsEl) {
+    newsEl.hidden = !pr;
+    if (pr) {
+      newsEl.innerHTML = `<h3>Market news <span class="muted">(simulated)</span></h3>` + (pr.events.length
+        ? `<ul class="sim-news">${pr.events.map((e) => `<li>
+            <span class="muted mono">Day ${e.simDay}</span>
+            <span>${esc(e.headline)}</span>
+            ${e.kind === 'MOOD' ? '<span class="pill">MOOD</span>' : `<span class="mono ${signCls(e.move)}">${pct(e.move, 1)}${e.kind === 'SHOCK' ? ' all stocks' : ''}</span>`}
+          </li>`).join('')}</ul>`
+        : '<div class="empty">No news yet. Company news, market shocks and mood changes appear here as they happen.</div>');
+    }
+  }
   el.innerHTML = (live.quotes || []).map((q) => `<div class="mover">
     <div class="t">${esc(q.ticker)}<span class="muted"> ${esc(q.companyName ?? '')}</span></div>
     <div class="p ${signCls(q.changePct)}">${usd(q.price)} <span>${pct(q.changePct, 2)}</span></div>
@@ -323,6 +353,11 @@ function updateDashboardKpis(s, hist) {
   text('performanceNotice', s.performance.summary);
 }
 
+// The equity line turns red while the portfolio is below its starting cash.
+const equityColors = (equity, initial) => equity < initial
+  ? { borderColor: css('--neg'), backgroundColor: css('--sell-bg'), pointBackgroundColor: css('--neg'), pointBorderColor: css('--neg') }
+  : { borderColor: css('--accent'), backgroundColor: css('--accent-soft'), pointBackgroundColor: css('--accent'), pointBorderColor: css('--accent') };
+
 function updateDashboardCharts(s, hist) {
   const eq = state.dash?.equityChart;
   if (eq) {
@@ -330,6 +365,7 @@ function updateDashboardCharts(s, hist) {
     eq.data.labels = hist.map((p) => label(p.at));
     eq.data.datasets[0].data = hist.map((p) => p.equity);
     eq.data.datasets[1].data = hist.map(() => s.initialCash);
+    Object.assign(eq.data.datasets[0], equityColors(s.totalEquity, s.initialCash));
     eq.update('none');
   }
   const alloc = state.dash?.allocChart;
@@ -372,11 +408,17 @@ views.dashboard = async () => {
     </div>
     <section class="card live-card" style="margin-bottom:16px">
       <div class="live-head">
-        <h2 style="margin:0"><span class="live-dot"></span> ${live.source === 'yahoo-live' ? 'External market quotes' : 'Live simulated market'}</h2>
+        <h2 style="margin:0"><span class="live-dot"></span> ${live.source === 'yahoo-live' ? 'External market quotes' : live.practice ? 'Practice market' : 'Live simulated market'}</h2>
         <span class="muted mono" id="liveUpdated">initializing…</span>
       </div>
-      <p class="note" style="margin:6px 0 12px">${live.source === 'yahoo-live' ? 'Yahoo snapshots refresh at most once per minute per ticker. Free quotes may be delayed. CLOSED means the displayed price is from the last regular session; its timestamp is shown below.' : 'Quotes move with simulated market noise and order flow. Historical daily bars remain unchanged.'}</p>
+      <p class="note" style="margin:6px 0 12px">${live.source === 'yahoo-live'
+        ? 'Yahoo snapshots refresh at most once per minute per ticker. Free quotes may be delayed. CLOSED means the displayed price is from the last regular session; its timestamp is shown below.'
+        : live.practice
+          ? 'Prices are random, like a real market: each stock moves with its own historical volatility, the whole market drifts with its mood, and surprise news can jump a price. Nobody knows the next move, so trades can win or lose. Historical daily bars and backtests are unchanged.'
+          : 'Quotes move with simulated market noise and order flow. Historical daily bars remain unchanged.'}</p>
+      <p id="liveMood" class="mood-line" hidden></p>
       <div class="movers" id="liveMovers"></div>
+      <div id="liveNews" hidden></div>
     </section>
     <section class="card" style="margin-bottom:16px"><h2>Portfolio performance update</h2>
       <p id="performanceNotice" role="status" aria-live="polite">${esc(s.performance.summary)}</p>
@@ -394,9 +436,7 @@ views.dashboard = async () => {
     <div class="grid split">
       <section class="card">
         <h2>Holdings</h2>
-        ${s.holdings.length ? `<div class="table-wrap"><table>
-          <thead><tr><th>Ticker</th><th class="num">Shares</th><th class="num">Avg cost</th><th class="num">Last</th><th class="num">Value</th><th class="num">Unrealized</th><th>Quote</th></tr></thead>
-          <tbody id="holdingsBody">${holdingsRows(s.holdings)}</tbody></table></div>` : '<div class="empty">No positions yet. Try <a href="#suggestions">Suggestions</a> or <a href="#trade">Trade</a>.</div>'}
+        <div id="holdingsBox">${holdingsSection(s.holdings)}</div>
       </section>
       <section class="card">
         <h2>Allocation</h2>
@@ -405,7 +445,7 @@ views.dashboard = async () => {
     </div>
     <section class="card" style="margin-top:16px">
       <h2>Recent orders</h2>
-      ${ordersTable(orders.slice(0, 10), false)}
+      <div id="recentOrders">${ordersTable(orders.slice(0, 10), false)}</div>
     </section>`;
 
   state.dash = { equityChart: null, allocChart: null };
@@ -429,7 +469,7 @@ views.dashboard = async () => {
       data: {
         labels: hist.map((p) => label(p.at)),
         datasets: [
-          { label: 'Equity', data: hist.map((p) => p.equity), borderColor: css('--accent'), backgroundColor: css('--accent-soft'), borderWidth: 2, pointRadius: 2, tension: 0.25, fill: true },
+          { label: 'Equity', data: hist.map((p) => p.equity), ...equityColors(s.totalEquity, s.initialCash), borderWidth: 2, pointRadius: 2, tension: 0.25, fill: true },
           { label: 'Initial cash', data: hist.map(() => s.initialCash), borderColor: css('--ink-3'), borderDash: [5, 4], borderWidth: 1, pointRadius: 0 },
         ],
       },
@@ -454,10 +494,11 @@ views.dashboard = async () => {
     if (!state.dash) return;
     if (location.hash && location.hash !== '#dashboard') return;
     try {
-      const [next, nextHist, nextLive] = await Promise.all([
+      const [next, nextHist, nextLive, nextOrders] = await Promise.all([
         api(`/portfolios/${state.portfolioId}`),
         api(`/portfolios/${state.portfolioId}/history?limit=300`),
         api('/market/live?limit=6'),
+        api(`/portfolios/${state.portfolioId}/orders`),
       ]);
       if (!state.dash) return; // navigated away while the request was in flight
       updateDashboardKpis(next, nextHist);
@@ -466,8 +507,11 @@ views.dashboard = async () => {
         lastNotice = next.performance.summary;
         lastNoticeAt = Date.now();
       }
-      const tbody = $('#holdingsBody');
-      if (tbody) tbody.innerHTML = holdingsRows(next.holdings);
+      // Rebuild the whole section so a first fill replaces the "No positions yet" message.
+      const box = $('#holdingsBox');
+      if (box) box.innerHTML = holdingsSection(next.holdings);
+      const recent = $('#recentOrders');
+      if (recent) recent.innerHTML = ordersTable(nextOrders.slice(0, 10), false);
       updateDashboardCharts(next, nextHist);
       renderMovers(nextLive);
     } catch {
@@ -477,6 +521,15 @@ views.dashboard = async () => {
   state.timers.push(setInterval(liveTick, 5000));
 };
 
+// "LIMIT @ $95", "STOP ≤ $90" (sell stop) / "STOP ≥ $110" (buy stop), plus an attached stop-loss.
+function orderTypeText(o) {
+  let t = o.type;
+  if (o.limitPrice) t += ` @ ${usd(o.limitPrice)}`;
+  if (o.stopPrice) t += ` ${o.side === 'SELL' ? '≤' : '≥'} ${usd(o.stopPrice)}`;
+  if (o.stopLossPrice) t += `<div class="muted" style="font-size:11px">stop-loss ${usd(o.stopLossPrice)}</div>`;
+  return t;
+}
+
 function ordersTable(orders, withCancel) {
   if (!orders.length) return '<div class="empty">No orders yet.</div>';
   return `<div class="table-wrap"><table>
@@ -485,11 +538,11 @@ function ordersTable(orders, withCancel) {
       <td class="mono">${o.orderId}</td>
       <td class="muted mono">${new Date(o.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
       <td>${pill(o.side)}</td><td><strong>${esc(o.ticker)}</strong></td><td class="num">${o.quantity}</td>
-      <td>${o.type}${o.limitPrice ? ` @ ${usd(o.limitPrice)}` : ''}</td><td>${pill(o.status)}</td>
+      <td>${orderTypeText(o)}</td><td>${pill(o.status)}</td>
       <td class="num">${o.reservedCash ? usd(o.reservedCash) : o.reservedShares ? `${o.reservedShares} sh` : '—'}</td>
       <td class="num">${o.fillPrice ? usd(o.fillPrice) : '—'}</td>
       <td class="mono muted">${o.basketId ? `basket #${o.basketId}` : o.hedgeId ? `hedge #${o.hedgeId}` : ''}</td>
-      <td class="muted" style="white-space:normal;max-width:260px">${esc(o.rejectReason ?? '')}</td>
+      <td class="muted" style="white-space:normal;max-width:260px">${o.parentOrderId ? `Stop-loss for #${o.parentOrderId}${o.rejectReason ? ' · ' : ''}` : ''}${esc(o.rejectReason ?? '')}</td>
       ${withCancel ? `<td>${['PENDING', 'BASKETED'].includes(o.status) ? `<button class="small danger" data-cancel="${o.orderId}">Cancel</button>` : ''}</td>` : ''}
     </tr>`).join('')}</tbody></table></div>`;
 }
@@ -1155,24 +1208,131 @@ views.research = async () => {
   await run($('#researchForm button'));
 };
 
+// Typeahead for a ticker input: matches the typed text against ticker symbols and company
+// names (server merges the local universe with Yahoo symbol search). Arrow keys move,
+// Enter or click picks, Escape closes. `onPick` runs after the input is filled in;
+// `onExact` runs when the typed text is itself one of the suggested tickers.
+function tickerSuggest(input, list, onPick, onExact) {
+  let items = [];
+  let active = -1;
+  let seq = 0;
+  let timer;
+  let suppressed = false; // closed by Escape, a pick or blur: late results must not reopen it
+  const close = () => {
+    suppressed = true;
+    list.hidden = true;
+    active = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  };
+  const mark = (text, needle) => {
+    const i = text.toUpperCase().indexOf(needle);
+    if (!needle || i < 0) return esc(text);
+    return `${esc(text.slice(0, i))}<mark>${esc(text.slice(i, i + needle.length))}</mark>${esc(text.slice(i + needle.length))}`;
+  };
+  const highlight = (i) => {
+    active = i;
+    list.querySelectorAll('[role=option]').forEach((li, k) => li.setAttribute('aria-selected', String(k === i)));
+    const li = list.children[i];
+    if (li) { input.setAttribute('aria-activedescendant', li.id); li.scrollIntoView({ block: 'nearest' }); }
+  };
+  const render = (needle, note) => {
+    if (!items.length) {
+      list.innerHTML = `<li class="ac-empty">${esc(note || `No US stocks match "${needle}"`)}</li>`;
+    } else {
+      list.innerHTML = items.map((it, i) => `
+        <li id="tickerOpt${i}" role="option" aria-selected="false" data-i="${i}">
+          <span class="ac-ticker">${mark(it.ticker, needle)}</span>
+          <span class="ac-name">${mark(it.name || '', needle)}</span>
+          <span class="ac-tag">${it.inUniverse ? 'Universe' : esc(it.type === 'ETF' ? 'ETF' : it.exchange || it.sector || '')}</span>
+        </li>`).join('') + (note ? `<li class="ac-empty">${esc(note)}</li>` : '');
+    }
+    list.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    active = -1;
+  };
+  const pick = (i) => {
+    const it = items[i];
+    if (!it) return;
+    input.value = it.ticker;
+    close();
+    onPick?.(it);
+  };
+  const search = async () => {
+    const text = input.value.trim();
+    if (!text) { close(); return; }
+    const mine = ++seq;
+    try {
+      const r = await api(`/stocks/search?q=${encodeURIComponent(text)}&limit=10`);
+      if (mine !== seq || input.value.trim() !== text) return; // a newer keystroke won
+      // An exact ticker still loads its quote even if the list was closed meanwhile.
+      if (r.results.some((it) => it.ticker === text.toUpperCase())) onExact?.();
+      if (suppressed || document.activeElement !== input) return;
+      items = r.results;
+      render(text.toUpperCase(), r.remote === 'unavailable' ? 'Showing saved stocks only; live search is unavailable.' : '');
+    } catch {
+      if (mine === seq) close();
+    }
+  };
+  input.addEventListener('input', () => { suppressed = false; clearTimeout(timer); timer = setTimeout(search, 150); });
+  input.addEventListener('focus', () => { if (input.value.trim()) { suppressed = false; search(); } });
+  input.addEventListener('keydown', (e) => {
+    // Escape also counts before the list has appeared, so a search still loading stays closed.
+    if (e.key === 'Escape') { if (!list.hidden) e.preventDefault(); close(); return; }
+    if (list.hidden) {
+      if (e.key === 'ArrowDown' && input.value.trim()) { e.preventDefault(); suppressed = false; search(); }
+      return;
+    }
+    if (e.key === 'ArrowDown') { e.preventDefault(); highlight(Math.min(items.length - 1, active + 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); highlight(Math.max(0, active - 1)); }
+    else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); pick(active); }
+    else if (e.key === 'Tab' && active >= 0) pick(active);
+  });
+  // mousedown (not click) so the choice lands before the input's blur closes the list.
+  list.addEventListener('mousedown', (e) => {
+    const li = e.target.closest('[role=option]');
+    if (!li) return;
+    e.preventDefault();
+    pick(Number(li.dataset.i));
+  });
+  input.addEventListener('blur', () => setTimeout(close, 100));
+}
+
 views.trade = async () => {
   if (needPortfolio()) return;
   const pre = state.prefill || {};
   state.prefill = null;
   main.innerHTML = `
     <h1>Trade</h1>
-    <p class="lede">Virtually buy or sell shares; no real trade is sent. In external-quote mode, MARKET orders fill at the latest valid provider price. Offline demo mode pools MARKET orders into baskets. LIMIT orders wait until a valid quote reaches the limit.</p>
+    <p class="lede">Virtually buy or sell shares; no real trade is sent. In external-quote mode, MARKET orders fill at the latest valid provider price. Offline demo mode pools MARKET orders into baskets. LIMIT orders wait until a valid quote reaches the limit. STOP orders wait until the price crosses the stop, then trade at the market. Add a stop-loss to a buy to sell automatically if the price falls.</p>
     <div class="grid two">
       <section class="card">
         <h2>New order</h2>
         <form id="orderForm" class="stack" style="gap:12px">
           <div class="inline" style="display:flex;gap:10px;flex-wrap:wrap">
-            <label class="field">Ticker<input name="ticker" value="${esc(pre.ticker ?? '')}" required style="width:110px;text-transform:uppercase" /></label>
+            <div class="field ac">
+              <label for="tickerInput">Ticker</label>
+              <input id="tickerInput" name="ticker" value="${esc(pre.ticker ?? '')}" required autocomplete="off" spellcheck="false"
+                placeholder="AAPL or Apple" style="width:150px;text-transform:uppercase"
+                role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="tickerList" />
+              <ul id="tickerList" class="ac-list" role="listbox" aria-label="Matching stocks" hidden></ul>
+            </div>
             <label class="field">Side<select name="side"><option>BUY</option><option>SELL</option></select></label>
             <label class="field">Quantity<input name="quantity" type="number" min="1" step="1" value="10" required style="width:100px" /></label>
-            <label class="field">Type<select name="type"><option>MARKET</option><option>LIMIT</option></select></label>
+            <label class="field">Type<select name="type"><option value="MARKET">MARKET</option><option value="LIMIT">LIMIT</option><option value="STOP">STOP (stop order)</option></select></label>
             <label class="field" id="limitField" hidden>Limit price<input name="limitPrice" type="number" min="0.01" step="0.01" style="width:110px" /></label>
+            <label class="field" id="stopField" hidden>Stop price<input name="stopPrice" type="number" min="0.01" step="0.01" style="width:110px" /></label>
           </div>
+          <div id="stopLossRow" class="stop-loss">
+            <label class="check"><input type="checkbox" name="useStopLoss" /> Add a stop-loss</label>
+            <div class="stop-loss-inputs" id="stopLossInputs" hidden>
+              <label class="field">Sell if price falls to<input name="stopLossPrice" type="number" min="0.01" step="0.01" style="width:120px" /></label>
+              <div class="sl-presets" role="group" aria-label="Stop-loss distance">
+                ${[3, 5, 10].map((p) => `<button type="button" class="small ghost" data-sl="${p}">−${p}%</button>`).join('')}
+              </div>
+            </div>
+          </div>
+          <div id="stopHint" class="note" hidden></div>
           <div id="quoteBox" class="muted">Enter a ticker to see its quote.</div>
           <div><button>Place order</button></div>
         </form>
@@ -1191,16 +1351,80 @@ views.trade = async () => {
     </section>`;
 
   const form = $('#orderForm');
-  form.type.addEventListener('change', () => ($('#limitField').hidden = form.type.value !== 'LIMIT'));
   let quoteTimer;
   let quoteBusy = false;
+  let quoted = null; // ticker whose quote is on screen; the 5 s refresh only follows it
+  let lastPrice = null; // that ticker's latest price, for stop defaults and the risk hint
+  let holdingsNow = []; // current holdings, so a sell stop can show the result vs average cost
+
+  // Which price fields apply: LIMIT → limit price; STOP → stop price; a MARKET or LIMIT
+  // buy can carry an optional stop-loss. The hint explains what the stop will do in money.
+  const syncOrderFields = () => {
+    const type = form.type.value;
+    const buy = form.side.value === 'BUY';
+    $('#limitField').hidden = type !== 'LIMIT';
+    $('#stopField').hidden = type !== 'STOP';
+    $('#stopLossRow').hidden = !(buy && type !== 'STOP');
+    $('#stopLossInputs').hidden = $('#stopLossRow').hidden || !form.useStopLoss.checked;
+    if (type === 'STOP' && !form.stopPrice.value && lastPrice) {
+      form.stopPrice.value = (lastPrice * (buy ? 1.05 : 0.95)).toFixed(2);
+    }
+    if (!$('#stopLossInputs').hidden && !form.stopLossPrice.value && lastPrice) {
+      form.stopLossPrice.value = (entryPrice() * 0.95).toFixed(2);
+    }
+    renderStopHint();
+  };
+  const entryPrice = () => (form.type.value === 'LIMIT' && Number(form.limitPrice.value) > 0 ? Number(form.limitPrice.value) : lastPrice);
+  const renderStopHint = () => {
+    const hint = $('#stopHint');
+    const qty = Number(form.quantity.value) || 0;
+    const t = form.ticker.value.trim().toUpperCase();
+    let text = '';
+    if (form.type.value === 'STOP') {
+      const stop = Number(form.stopPrice.value);
+      if (stop > 0 && lastPrice) {
+        const dist = stop / lastPrice - 1;
+        if (form.side.value === 'SELL') {
+          const h = holdingsNow.find((x) => x.ticker === t);
+          const vsCost = h ? ` Compared with your average cost ${usd(h.avgCost)}, that is ${usd((stop - h.avgCost) * qty)} if it fills at the stop.` : '';
+          text = `Sells ${qty} ${esc(t)} at the market if the price falls to ${usd(stop)} (${pct(dist, 1)} from ${usd(lastPrice)}).${vsCost} A sudden drop can fill below the stop.`;
+        } else {
+          text = `Buys ${qty} ${esc(t)} at the market if the price rises to ${usd(stop)} (${pct(dist, 1)} from ${usd(lastPrice)}).`;
+        }
+      }
+    } else if (!$('#stopLossInputs').hidden) {
+      const sl = Number(form.stopLossPrice.value);
+      const entry = entryPrice();
+      if (sl > 0 && entry) {
+        text = sl >= entry
+          ? `The stop-loss must be below the buy price ${usd(entry)}.`
+          : `After the buy fills, a stop order sells all ${qty} shares if ${esc(t)} falls to ${usd(sl)} (${pct(sl / entry - 1, 1)}). Planned maximum loss about ${usd((entry - sl) * qty)}, more if the price gaps down.`;
+      }
+    }
+    hint.hidden = !text;
+    hint.innerHTML = text;
+  };
+  for (const name of ['type', 'side', 'useStopLoss']) form[name].addEventListener('change', syncOrderFields);
+  for (const name of ['quantity', 'stopPrice', 'stopLossPrice', 'limitPrice']) form[name].addEventListener('input', renderStopHint);
+  $('#stopLossRow').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sl]');
+    if (!b || !entryPrice()) return;
+    form.stopLossPrice.value = (entryPrice() * (1 - Number(b.dataset.sl) / 100)).toFixed(2);
+    renderStopHint();
+  });
+  syncOrderFields();
   const showQuote = async () => {
-    const t = form.ticker.value.trim();
+    const t = form.ticker.value.trim().toUpperCase();
     if (!t || quoteBusy) return;
     quoteBusy = true;
-    $('#quoteBox').innerHTML = '<span class="spinner"></span>Loading quote…';
+    if (t !== quoted) $('#quoteBox').innerHTML = '<span class="spinner"></span>Loading quote…';
     try {
       const qt = await api(`/stocks/${encodeURIComponent(t)}/quote`);
+      // A new stock gets fresh price defaults instead of the previous stock's prices.
+      const newStock = qt.ticker !== quoted;
+      if (newStock) form.limitPrice.value = form.stopPrice.value = form.stopLossPrice.value = '';
+      quoted = qt.ticker;
+      lastPrice = qt.price ?? null;
       const sim = qt.source === 'simulated';
       const range = qt.dayLow != null && qt.dayHigh != null ? ` · day ${usd(qt.dayLow)}–${usd(qt.dayHigh)}` : '';
       $('#quoteBox').innerHTML = `<strong>${esc(qt.ticker)}</strong> ${esc(qt.company_name)} · <strong>${usd(qt.price)}</strong> ` +
@@ -1208,25 +1432,43 @@ views.trade = async () => {
         `${qt.changePct != null ? `<span class="${signCls(qt.changePct)}">${pct(qt.changePct, 2)}</span> ` : ''}` +
         `<span class="muted">as of ${qt.asOf ? new Date(qt.asOf).toLocaleString() : '—'}${sim ? ` · simulated from ${esc(qt.underlyingSource ?? 'cached close')}${range}` : qt.source ? ' · ' + esc(qt.source) : ''}${qt.marketState ? ` · ${esc(qt.marketState)} · ${esc(qt.note)}` : ''}</span>`;
       if (!form.limitPrice.value && qt.price) form.limitPrice.value = qt.price.toFixed(2);
+      if (newStock) syncOrderFields(); else renderStopHint();
     } catch (err) {
+      quoted = null;
+      lastPrice = null;
       $('#quoteBox').innerHTML = `<span class="neg">${esc(err.message)}</span>`;
     } finally {
       quoteBusy = false;
     }
   };
-  form.ticker.addEventListener('input', () => { clearTimeout(quoteTimer); quoteTimer = setTimeout(showQuote, 500); });
-  state.timers.push(setInterval(() => { if (form.ticker.value.trim()) showQuote(); }, 5000));
+  // Typing a partial symbol or a company name only updates the suggestions; a quote is
+  // loaded once the text is an exact ticker from the list, or a suggestion is picked.
+  form.ticker.addEventListener('input', () => {
+    clearTimeout(quoteTimer);
+    const t = form.ticker.value.trim().toUpperCase();
+    if (t === quoted) return;
+    quoted = null;
+    $('#quoteBox').innerHTML = `<span class="muted">${t ? 'Pick a stock from the list to see its quote.' : 'Enter a ticker to see its quote.'}</span>`;
+  });
+  tickerSuggest(form.ticker, $('#tickerList'), () => { clearTimeout(quoteTimer); showQuote(); },
+    () => { clearTimeout(quoteTimer); quoteTimer = setTimeout(showQuote, 300); });
+  state.timers.push(setInterval(() => { if (quoted && form.ticker.value.trim().toUpperCase() === quoted) showQuote(); }, 5000));
   if (pre.ticker) showQuote();
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(form));
+    // Send only the price fields that apply to this order type.
+    if (body.type !== 'LIMIT') delete body.limitPrice;
+    if (body.type !== 'STOP') delete body.stopPrice;
+    if ($('#stopLossInputs').hidden) delete body.stopLossPrice;
+    delete body.useStopLoss;
     busy(e.submitter, async () => {
       const res = await fetch('/api/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, portfolioId: state.portfolioId, quantity: Number(body.quantity) }) });
       const o = await res.json();
       if (!res.ok && res.status !== 422) throw new Error(o.error);
       if (o.status === 'REJECTED') toast(`Rejected: ${o.rejectReason}`, true);
-      else toast(`Order #${o.orderId} ${o.status}${o.basketId ? ` in basket #${o.basketId}` : ''}`);
+      else toast(`Order #${o.orderId} ${o.status}${o.basketId ? ` in basket #${o.basketId}` : ''}${o.stopLossPrice ? ` · stop-loss ${usd(o.stopLossPrice)} placed when it fills` : ''}`);
       refresh();
     });
   });
@@ -1238,6 +1480,7 @@ views.trade = async () => {
 
   async function refresh() {
     const [s, orders] = await Promise.all([api(`/portfolios/${state.portfolioId}`), api(`/portfolios/${state.portfolioId}/orders`)]);
+    holdingsNow = s.holdings;
     $('#fundsBox').innerHTML = `<dl class="facts">
       <dt>Cash</dt><dd>${usd(s.cash)}</dd><dt>Reserved for open buys</dt><dd>${usd(s.reservedCash)}</dd>
       <dt>Available</dt><dd><strong>${usd(s.availableCash)}</strong></dd>
