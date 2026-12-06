@@ -63,6 +63,28 @@ export const STRATEGIES = {
     signal: (x, i) => x.trend[i] == null || x.rsi[i] == null ? 'HOLD' :
       x.close[i] < x.trend[i] || x.rsi[i] > 60 ? 'SELL' : x.close[i] > x.trend[i] && x.rsi[i] < 40 ? 'BUY' : 'HOLD',
   },
+  SMA_21_51: {
+    name: 'SMA 21/51 crossover',
+    rules: 'Enter long when SMA(21) is above SMA(51); exit when it is below. Equal averages hold. A faster trend signal than SMA 50/200.',
+    prepare: (c) => ({ f: sma(c, 21), s: sma(c, 51) }),
+    signal: (x, i) => (x.f[i] == null || x.s[i] == null ? 'HOLD' : x.f[i] > x.s[i] ? 'BUY' : x.f[i] < x.s[i] ? 'SELL' : 'HOLD'),
+  },
+  // A longer RSI swings less, so the classic 30/70 bands are rarely reached; 35/65 keeps
+  // RSI(21) usable for mean reversion.
+  RSI21_REVERSION: {
+    name: 'RSI 21 mean reversion',
+    rules: 'Enter long when RSI(21) < 35 (oversold); exit when RSI(21) > 65 (overbought).',
+    prepare: (c) => ({ r: rsi(c, 21) }),
+    signal: (x, i) => (x.r[i] == null ? 'HOLD' : x.r[i] < 35 ? 'BUY' : x.r[i] > 65 ? 'SELL' : 'HOLD'),
+  },
+  // RSI(51) moves slowly around 50, so it is used as a momentum regime filter instead:
+  // above 55 means buyers dominate, below 45 sellers; the gap between avoids whipsaws.
+  RSI51_MOMENTUM: {
+    name: 'RSI 51 momentum',
+    rules: 'Enter long when RSI(51) rises above 55; exit when it falls below 45; hold in between.',
+    prepare: (c) => ({ r: rsi(c, 51) }),
+    signal: (x, i) => (x.r[i] == null ? 'HOLD' : x.r[i] > 55 ? 'BUY' : x.r[i] < 45 ? 'SELL' : 'HOLD'),
+  },
   BUY_HOLD: {
     name: 'Buy & hold (baseline)',
     rules: 'Buy at the start of the window and hold to the end.',

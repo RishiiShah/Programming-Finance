@@ -68,21 +68,27 @@ function dedupeNear(levels, tolerance = 0.01) {
   return out;
 }
 
-function composite(indicators, close) {
+function composite(indicators, close, relative = {}) {
   const c = close.at(-1);
   const trend = [
     indicators.sma50 != null ? (c > indicators.sma50 ? 1 : -1) : 0,
     indicators.sma200 != null && indicators.sma50 != null ? (indicators.sma50 > indicators.sma200 ? 1 : -1) : 0,
     indicators.adx14 != null && indicators.adx14 > 20 ? 1 : 0,
+    // Short-term trend: SMA 21 above / below SMA 51.
+    indicators.sma21 != null && indicators.sma51 != null ? (indicators.sma21 > indicators.sma51 ? 1 : -1) : 0,
   ];
   const momentum = [
     indicators.macdHist != null ? sign(indicators.macdHist) : 0,
     indicators.roc20 != null ? sign(indicators.roc20) : 0,
     indicators.rsi14 != null && indicators.rsi14 >= 50 && indicators.rsi14 <= 70 ? 1 : 0,
+    // RSI 51 as a momentum regime (above 55 / below 45), and one-month relative strength.
+    indicators.rsi51 != null ? (indicators.rsi51 > 55 ? 1 : indicators.rsi51 < 45 ? -1 : 0) : 0,
+    relative.rs21 != null ? sign(relative.rs21) : 0,
   ];
   const meanReversion = [
     indicators.rsi14 != null && indicators.rsi14 < 30 ? 1 : 0,
     indicators.bbLower != null && c < indicators.bbLower ? 1 : 0,
+    indicators.rsi21 != null && indicators.rsi21 < 35 ? 1 : 0,
   ];
   const volume = [
     indicators.obvSlope != null ? sign(indicators.obvSlope) : 0,
@@ -144,6 +150,8 @@ async function relativeMetrics(ticker, benchTicker) {
   const empty = {
     bench: benchTicker,
     available: false,
+    rs21: null,
+    rs51: null,
     rs63: null,
     rs126: null,
     rs252: null,
@@ -176,6 +184,8 @@ async function relativeMetrics(ticker, benchTicker) {
     return {
       bench: benchTicker,
       available: true,
+      rs21: rs(21), // about one month of trading days
+      rs51: rs(51), // about ten weeks
       rs63: rs(63),
       rs126: rs(126),
       rs252: rs(252),
@@ -209,8 +219,12 @@ export async function buildAnalytics(rawTicker, opts = {}) {
 
   const s50 = sma(close, 50);
   const s200 = sma(close, 200);
+  const s21 = sma(close, 21);
+  const s51 = sma(close, 51);
   const e20 = ema(close, 20);
   const r14 = rsi(close, 14);
+  const r21 = rsi(close, 21);
+  const r51 = rsi(close, 51);
   const mac = macd(close);
   const bb = bollinger(close, 20, 2);
   const atr14 = atr(bars, 14);
@@ -238,8 +252,12 @@ export async function buildAnalytics(rawTicker, opts = {}) {
     close: c,
     sma50: last(s50),
     sma200: last(s200),
+    sma21: last(s21),
+    sma51: last(s51),
     ema20: last(e20),
     rsi14: last(r14),
+    rsi21: last(r21),
+    rsi51: last(r51),
     macd: last(mac.macd),
     macdSignal: last(mac.signal),
     macdHist: last(mac.hist),
@@ -276,11 +294,12 @@ export async function buildAnalytics(rawTicker, opts = {}) {
   };
   const qualityFactor = (quality.synthetic ? 0.8 : 1) * (quality.stale ? 0.9 : 1) * (quality.sufficientHistory ? 1 : 0.7);
 
-  const comp = composite(indicators, close);
+  // Relative strength first: the composite's momentum uses the 21-day value.
+  const relative = await relativeMetrics(ticker, benchTicker);
+  const comp = composite(indicators, close, relative);
   const confidence = confidenceFor(comp.components, comp.score, qualityFactor);
   const label = comp.score > 20 ? 'BULLISH' : comp.score < -20 ? 'BEARISH' : 'NEUTRAL';
 
-  const relative = await relativeMetrics(ticker, benchTicker);
   const stockRisk = stockRiskMetrics(close);
 
   const swings = swingLevels(bars);

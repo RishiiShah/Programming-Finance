@@ -67,6 +67,8 @@ function stockFactsFrom(analytics, rec, news) {
 
   add('trend.sma50', 'trend', 'SMA 50', a.indicators.sma50, 'USD', usd(a.indicators.sma50), meta);
   add('trend.sma200', 'trend', 'SMA 200', a.indicators.sma200, 'USD', usd(a.indicators.sma200), meta);
+  add('trend.sma21', 'trend', 'SMA 21', a.indicators.sma21, 'USD', usd(a.indicators.sma21), meta);
+  add('trend.sma51', 'trend', 'SMA 51', a.indicators.sma51, 'USD', usd(a.indicators.sma51), meta);
   add('trend.adx14', 'trend', 'ADX 14', a.indicators.adx14, 'index', num(a.indicators.adx14, 1), meta);
   add('trend.plusDI', 'trend', '+DI', a.indicators.plusDI, 'index', num(a.indicators.plusDI, 1), meta);
   add('trend.minusDI', 'trend', '-DI', a.indicators.minusDI, 'index', num(a.indicators.minusDI, 1), meta);
@@ -76,6 +78,8 @@ function stockFactsFrom(analytics, rec, news) {
   add('trend.setup', 'trend', 'Setup', a.signals.composite.setup, 'text', a.signals.composite.setup, meta);
 
   add('momentum.rsi14', 'momentum', 'RSI 14', a.indicators.rsi14, 'index', num(a.indicators.rsi14, 1), meta);
+  add('momentum.rsi21', 'momentum', 'RSI 21', a.indicators.rsi21, 'index', num(a.indicators.rsi21, 1), meta);
+  add('momentum.rsi51', 'momentum', 'RSI 51', a.indicators.rsi51, 'index', num(a.indicators.rsi51, 1), meta);
   add('momentum.macdHist', 'momentum', 'MACD histogram', a.indicators.macdHist, 'USD', num(a.indicators.macdHist, 3), meta);
   add('momentum.roc20', 'momentum', 'Rate of change 20', a.indicators.roc20, '%', pct(a.indicators.roc20 / 100), meta);
   add('momentum.stochK', 'momentum', 'Stochastic %K', a.indicators.stochK, 'index', num(a.indicators.stochK, 1), meta);
@@ -93,6 +97,8 @@ function stockFactsFrom(analytics, rec, news) {
 
   if (a.relative.available) {
     add('relative.bench', 'relative', 'Benchmark', a.relative.bench, 'text', a.relative.bench, meta);
+    add('relative.rs21', 'relative', '21-day relative strength', a.relative.rs21, '%', pct(a.relative.rs21), meta);
+    add('relative.rs51', 'relative', '51-day relative strength', a.relative.rs51, '%', pct(a.relative.rs51), meta);
     add('relative.rs63', 'relative', '3-month relative strength', a.relative.rs63, '%', pct(a.relative.rs63), meta);
     add('relative.rs126', 'relative', '6-month relative strength', a.relative.rs126, '%', pct(a.relative.rs126), meta);
     add('relative.rs252', 'relative', '1-year relative strength', a.relative.rs252, '%', pct(a.relative.rs252), meta);

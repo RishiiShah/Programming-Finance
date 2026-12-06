@@ -32,7 +32,8 @@ describe('Trading strategy backtests', () => {
     const low = recommendFromBars(bars, 2, 'LOW');
     const high = recommendFromBars(bars, 2, 'HIGH');
     expect(low.best.score).toBeLessThanOrEqual(high.best.score);
-    expect(low.ranking.length).toBe(22);
+    // 10 rule sets × 3 check schedules + buy & hold (daily only).
+    expect(low.ranking.length).toBe(31);
   });
 });
 

@@ -277,9 +277,10 @@ the Trade page with that ticker prefilled.
 **Do this:** ticker `AAPL`, horizon `2`, risk `LOW` → **Analyze**. Then switch **Bars** to
 `WEEKLY`, then `MONTHLY`, and point at the changed indicator panel.
 
-**Behind the scenes:** eight rule sets — SMA trend, RSI reversion, MACD, Bollinger,
-EMA trend, Donchian breakout, RSI trend pullback, and buy-and-hold. The first seven use
-daily, weekly and monthly check schedules (22 combinations; buy-and-hold is daily only). Each
+**Behind the scenes:** eleven rule sets — SMA 50/200 trend, SMA 21/51 crossover, RSI 14
+reversion, RSI 21 reversion, RSI 51 momentum, MACD, Bollinger, EMA trend, Donchian
+breakout, RSI trend pullback, and buy-and-hold. The first ten use daily, weekly and
+monthly check schedules (31 combinations; buy-and-hold is daily only). Each
 combination is evaluated on every non-overlapping horizon-length window in up to 20 years,
 using only data available at each decision and executing at the **next bar's open**. The
 score is:

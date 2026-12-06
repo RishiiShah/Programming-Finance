@@ -90,9 +90,10 @@ Synthetic and simulated prices remain separate from submitted external observati
 
 ## Methods and limits
 
-Algorithms: SMA50/200, RSI14 reversion, MACD12/26/9, Bollinger20/2, EMA20/50,
-prior-window Donchian20/10 breakout, RSI trend pullback and buy-and-hold.
-The advisor ranks 22 strategy/cadence combinations. Risk tolerance controls
+Algorithms: SMA50/200, SMA21/51 crossover, RSI14 reversion, RSI21 reversion,
+RSI51 momentum, MACD12/26/9, Bollinger20/2, EMA20/50, prior-window Donchian20/10
+breakout, RSI trend pullback and buy-and-hold.
+The advisor ranks 31 strategy/cadence combinations. Risk tolerance controls
 historical drawdown penalties. Close signals execute at the following open.
 
 Replay uses whole shares, integer-cent cash, prior-bar ATR sizing and fee-inclusive

@@ -272,6 +272,11 @@ export const INDICATORS = {
     compute: (c, p = { fast: 50, slow: 200 }) => ({ fast: sma(c, p.fast), slow: sma(c, p.slow) }),
     signal: (v, i) => (v.fast[i] == null || v.slow[i] == null ? 'NO_DATA' : v.fast[i] > v.slow[i] ? 'BUY' : 'SELL'),
   },
+  SMA_21_51: {
+    label: 'SMA 21/51',
+    compute: (c, p = { fast: 21, slow: 51 }) => ({ fast: sma(c, p.fast), slow: sma(c, p.slow) }),
+    signal: (v, i) => (v.fast[i] == null || v.slow[i] == null ? 'NO_DATA' : v.fast[i] > v.slow[i] ? 'BUY' : 'SELL'),
+  },
   EMA: {
     label: 'Price vs EMA 20',
     compute: (c, p = { n: 20 }) => ({ ema: ema(c, p.n), close: c }),
@@ -281,6 +286,16 @@ export const INDICATORS = {
     label: 'RSI 14',
     compute: (c, p = { n: 14 }) => ({ rsi: rsi(c, p.n) }),
     signal: (v, i) => (v.rsi[i] == null ? 'NO_DATA' : v.rsi[i] < 30 ? 'BUY' : v.rsi[i] > 70 ? 'SELL' : 'HOLD'),
+  },
+  RSI21: {
+    label: 'RSI 21',
+    compute: (c, p = { n: 21 }) => ({ rsi: rsi(c, p.n) }),
+    signal: (v, i) => (v.rsi[i] == null ? 'NO_DATA' : v.rsi[i] < 35 ? 'BUY' : v.rsi[i] > 65 ? 'SELL' : 'HOLD'),
+  },
+  RSI51: {
+    label: 'RSI 51 momentum',
+    compute: (c, p = { n: 51 }) => ({ rsi: rsi(c, p.n) }),
+    signal: (v, i) => (v.rsi[i] == null ? 'NO_DATA' : v.rsi[i] > 55 ? 'BUY' : v.rsi[i] < 45 ? 'SELL' : 'HOLD'),
   },
   MACD: {
     label: 'MACD 12/26/9',

@@ -17,8 +17,9 @@ cash account and reads daily price history; it does not execute portfolio orders
 | `RSI_TREND` | Above SMA200 and RSI below 40 enters; below SMA200 or RSI above 60 exits |
 | `BUY_HOLD` | Always-long signal; replay's protective exits may close positions and allow later re-entry |
 
-Seven strategies plus buy-and-hold participate in Strategy advisor ranking, giving
-22 strategy/cadence combinations. Buy-and-hold uses daily cadence in that ranking.
+Ten strategies plus buy-and-hold participate in Strategy advisor ranking, giving
+31 strategy/cadence combinations (SMA 21/51 crossover, RSI 21 reversion and RSI 51
+momentum were added later). Buy-and-hold uses daily cadence in that ranking.
 Historical replay allows an explicitly selected cadence and adds its own allocation
 and protective-exit controls. Ranking backtests retain their existing fully invested,
 fractional-share model; replay uses risk-sized whole shares. Those results need not match.

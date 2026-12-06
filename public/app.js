@@ -37,6 +37,11 @@ const signCls = (v) => (v > 0 ? 'pos' : v < 0 ? 'neg' : '');
 const pill = (s) => `<span class="pill ${esc(s)}">${esc(s)}</span>`;
 const num = (v, d = 2) => (v == null ? '—' : v.toFixed(d));
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+// Chart series colors come from the theme (--s1 … --s10), so they follow light/dark.
+const sc = (n) => css(`--s${n}`);
+const seriesPalette = () => Array.from({ length: 10 }, (_, i) => sc(i + 1));
+Chart.defaults.font.family = "'Schibsted Grotesk', 'Helvetica Neue', Arial, sans-serif";
+Chart.defaults.font.size = 12;
 
 function toast(msg, isErr = false) {
   const t = $('#toast');
@@ -74,7 +79,7 @@ function baseChartOptions(extra = {}) {
     maintainAspectRatio: false,
     animation: false,
     interaction: { mode: 'index', intersect: false },
-    plugins: { legend: { labels: { color: ink, boxWidth: 12, font: { family: 'IBM Plex Sans' } } } },
+    plugins: { legend: { labels: { color: ink, boxWidth: 12, font: { family: css('--sans') } } } },
     scales: {
       x: { ticks: { color: ink, maxTicksLimit: 8, maxRotation: 0 }, grid: { display: false } },
       y: { ticks: { color: ink }, grid: { color: line } },
@@ -205,7 +210,7 @@ function quoteSummary(s) {
   const okQuotes = s.holdings.filter((h) => h.quoteStatus === 'OK').length;
   const quoteTimes = s.holdings.map((h) => Date.parse(h.quoteAsOf)).filter(Number.isFinite);
   const oldestH = quoteTimes.length ? Math.max(0, Math.round((Date.now() - Math.min(...quoteTimes)) / 3_600_000)) : null;
-  if (!s.holdings.length) return 'no positions yet — prices are cached daily bars';
+  if (!s.holdings.length) return 'no holdings yet';
   const sources = s.dataSources.includes('simulated')
     ? 'simulated order flow'
     : s.dataSources.length ? `source ${s.dataSources.join(' + ')}` : 'cached prices';
@@ -338,6 +343,19 @@ function dashboardRegimeCard(o) {
   </section>`;
 }
 
+// Briefly tints a figure green or red when its value goes up or down, so a live update
+// shows what changed and in which direction.
+const lastFigures = new Map();
+function flashFigure(el, value) {
+  const prev = lastFigures.get(el.id);
+  lastFigures.set(el.id, value);
+  if (prev == null || value == null || prev === value) return;
+  el.classList.remove('flash-up', 'flash-down');
+  void el.offsetWidth;
+  el.classList.add(value > prev ? 'flash-up' : 'flash-down');
+  setTimeout(() => el.classList.remove('flash-up', 'flash-down'), 700);
+}
+
 function updateDashboardKpis(s, hist) {
   const text = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
   const clsText = (id, value, cls) => { const el = document.getElementById(id); if (el) { el.textContent = value; el.className = cls; } };
@@ -346,11 +364,16 @@ function updateDashboardKpis(s, hist) {
   text('kpiAvailable', usd(s.availableCash));
   text('kpiReserved', `${usd(s.reservedCash)} reserved`);
   text('kpiMarketValue', usd(s.marketValue));
-  text('kpiPositions', `${s.holdings.length} positions${s.unpricedHoldings ? ` · ${s.unpricedHoldings} NO_DATA` : ''}`);
+  text('kpiPositions', `${s.holdings.length} position${s.holdings.length === 1 ? '' : 's'}${s.unpricedHoldings ? ` · ${s.unpricedHoldings} NO_DATA` : ''}`);
   clsText('kpiUnrealized', usd(s.unrealizedPnl), `value ${signCls(s.unrealizedPnl)}`);
   clsText('kpiRealized', usd(s.realizedPnl), `value ${signCls(s.realizedPnl)}`);
   text('kpiQuoteLine', `Prices: ${quoteSummary(s)} · equity history: ${hist.length} point(s)`);
   text('performanceNotice', s.performance.summary);
+  // After the text updates, since clsText resets class names.
+  for (const [id, v] of [['kpiEquity', s.totalEquity], ['kpiMarketValue', s.marketValue], ['kpiUnrealized', s.unrealizedPnl], ['kpiAvailable', s.availableCash]]) {
+    const el = document.getElementById(id);
+    if (el) flashFigure(el, Math.round(v * 100));
+  }
 }
 
 // The equity line turns red while the portfolio is below its starting cash.
@@ -370,7 +393,7 @@ function updateDashboardCharts(s, hist) {
   }
   const alloc = state.dash?.allocChart;
   if (alloc) {
-    const palette = ['#1f6f5c', '#3b8ea5', '#c38d2f', '#8a5a9e', '#b4544a', '#5a7d2a', '#2f5d8a', '#a0677c', '#6b7f86', '#9a8a3a'];
+    const palette = seriesPalette();
     const labels = ['Cash', ...s.holdings.map((h) => h.ticker)];
     alloc.data.labels = labels;
     alloc.data.datasets[0].data = [s.cash, ...s.holdings.map((h) => h.marketValue ?? 0)];
@@ -381,6 +404,7 @@ function updateDashboardCharts(s, hist) {
 
 views.dashboard = async () => {
   if (needPortfolio()) return;
+  lastFigures.clear();
   const [s, orders, hist, live, portfolioRisk, overview] = await Promise.all([
     api(`/portfolios/${state.portfolioId}?announce=1`),
     api(`/portfolios/${state.portfolioId}/orders`),
@@ -394,7 +418,7 @@ views.dashboard = async () => {
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap">
       <div>
         <h1>${esc(s.name)}</h1>
-        <p class="lede" style="margin-bottom:8px">${s.horizonYears}-year horizon · started with ${usd(s.initialCash)} · value = cash + Σ shares × latest valid quote.</p>
+        <p class="lede" style="margin-bottom:8px">A ${s.horizonYears}-year plan that started with ${usd(s.initialCash)}. Its value is your cash plus each holding at its latest price.</p>
         <p class="note" style="margin:0 0 20px" id="kpiQuoteLine">Prices: ${esc(dataLine)} · equity history: ${hist.length} point(s)</p>
       </div>
       <button class="small ghost" id="dashRefresh">Refresh</button>
@@ -402,7 +426,7 @@ views.dashboard = async () => {
     <div class="grid kpis">
       <div class="kpi"><div class="label">Total equity</div><div class="value" id="kpiEquity">${usd(s.totalEquity)}</div><div class="sub ${signCls(s.totalReturn)}" id="kpiReturn">${pct(s.totalReturn, 2)}</div></div>
       <div class="kpi"><div class="label">Available cash</div><div class="value" id="kpiAvailable">${usd(s.availableCash)}</div><div class="sub" id="kpiReserved">${usd(s.reservedCash)} reserved</div></div>
-      <div class="kpi"><div class="label">Market value</div><div class="value" id="kpiMarketValue">${usd(s.marketValue)}</div><div class="sub" id="kpiPositions">${s.holdings.length} positions${s.unpricedHoldings ? ` · ${s.unpricedHoldings} NO_DATA` : ''}</div></div>
+      <div class="kpi"><div class="label">Market value</div><div class="value" id="kpiMarketValue">${usd(s.marketValue)}</div><div class="sub" id="kpiPositions">${s.holdings.length} position${s.holdings.length === 1 ? '' : 's'}${s.unpricedHoldings ? ` · ${s.unpricedHoldings} NO_DATA` : ''}</div></div>
       <div class="kpi"><div class="label">Unrealized P&amp;L</div><div class="value ${signCls(s.unrealizedPnl)}" id="kpiUnrealized">${usd(s.unrealizedPnl)}</div></div>
       <div class="kpi"><div class="label">Realized P&amp;L</div><div class="value ${signCls(s.realizedPnl)}" id="kpiRealized">${usd(s.realizedPnl)}</div></div>
     </div>
@@ -451,7 +475,7 @@ views.dashboard = async () => {
   state.dash = { equityChart: null, allocChart: null };
   const canvas = $('#allocChart');
   if (canvas) {
-    const palette = ['#1f6f5c', '#3b8ea5', '#c38d2f', '#8a5a9e', '#b4544a', '#5a7d2a', '#2f5d8a', '#a0677c', '#6b7f86', '#9a8a3a'];
+    const palette = seriesPalette();
     const labels = ['Cash', ...s.holdings.map((h) => h.ticker)];
     const data = [s.cash, ...s.holdings.map((h) => h.marketValue ?? 0)];
     state.dash.allocChart = chart(canvas, {
@@ -520,6 +544,21 @@ views.dashboard = async () => {
   }
   state.timers.push(setInterval(liveTick, 5000));
 };
+
+// Plain-language confirmation for a placed order, named after what happens next.
+function orderMessage(o) {
+  const what = `${o.side === 'BUY' ? 'Buy' : 'Sell'} ${o.quantity} ${o.ticker}`;
+  const sl = o.stopLossPrice ? ` A stop-loss at ${usd(o.stopLossPrice)} is added once it fills.` : '';
+  if (o.status === 'REJECTED') return `${what} was not placed: ${o.rejectReason}`;
+  if (o.status === 'FILLED') return `${o.side === 'BUY' ? 'Bought' : 'Sold'} ${o.quantity} ${o.ticker} at ${usd(o.fillPrice)}.${sl}`;
+  if (o.status === 'BASKETED') {
+    const secs = o.basketWindowEnd ? Math.max(0, Math.round((Date.parse(o.basketWindowEnd) - Date.now()) / 1000)) : null;
+    return `${what} placed. It is pooled with other investors' orders and fills ${secs != null ? `in about ${secs}s` : 'shortly'} (basket #${o.basketId}).${sl}`;
+  }
+  if (o.type === 'STOP') return `${what} placed. It trades once the price ${o.side === 'SELL' ? 'falls to' : 'rises to'} ${usd(o.stopPrice)}.`;
+  if (o.type === 'LIMIT') return `${what} placed. It fills when the price reaches ${usd(o.limitPrice)} or better.${sl}`;
+  return `${what} placed (order #${o.orderId}).${sl}`;
+}
 
 // "LIMIT @ $95", "STOP ≤ $90" (sell stop) / "STOP ≥ $110" (buy stop), plus an attached stop-loss.
 function orderTypeText(o) {
@@ -596,7 +635,7 @@ views.strategy = async () => {
   const costBps = state.backtestCostBps ?? (config.costBps || 10);
   main.innerHTML = `
     <h1>Strategy advisor</h1>
-    <p class="lede">Ranks eight rule sets across daily, weekly and monthly check schedules (22 combinations) over non-overlapping horizon-length windows. Signals execute at the next open. <a href="#simulation">Historical simulation</a> adds position sizing, stops and a trade ledger.</p>
+    <p class="lede">Tests eleven trading rules, each checked daily, weekly or monthly (31 combinations), on every past period as long as your horizon, then recommends the one that best fits your risk tolerance. Signals trade at the next day's open, so no test peeks ahead. <a href="#simulation">Historical simulation</a> adds position sizing, stops and a trade ledger.</p>
     <form class="inline" id="stratForm">
       <label class="field">Ticker<input name="ticker" value="${esc(ticker)}" required style="width:110px;text-transform:uppercase" /></label>
       <label class="field">Horizon
@@ -631,6 +670,15 @@ views.strategy = async () => {
   run($('#stratForm button'));
 };
 
+// RSI panel: RSI 14 (classic 30/70), RSI 21 (35/65 bands) and the slow RSI 51 momentum line.
+function rsiDatasets(ch, ds) {
+  return [
+    ds('RSI 14', ch.rsi, sc(4)),
+    ds('RSI 21', ch.rsi21, sc(3), { borderWidth: 1.2 }),
+    ds('RSI 51', ch.rsi51, sc(2), { borderWidth: 1.5, borderDash: [5, 3] }),
+  ];
+}
+
 function renderStrategy(rec, ch) {
   if (!$('#stratOut')) return; // navigated away while the request was in flight
   state.charts.forEach((c) => c.destroy());
@@ -640,7 +688,7 @@ function renderStrategy(rec, ch) {
   $('#stratOut').innerHTML = `
     <div class="grid two">
       <section class="callout">
-        <div class="muted" style="font-size:12px">RECOMMENDED FOR ${esc(rec.ticker)} · ${rec.horizonYears}Y · ${rec.riskTolerance}</div>
+        <div class="muted" style="font-size:13px">Recommended for ${esc(rec.ticker)}, ${rec.horizonYears}-year horizon, ${rec.riskTolerance.toLowerCase()} risk</div>
         <div class="big">${esc(b.name)} · check ${b.frequency.toLowerCase()}</div>
         <div style="margin-top:6px">${esc(b.rules)}</div>
         <dl class="facts">
@@ -710,7 +758,7 @@ function renderStrategy(rec, ch) {
     type: 'bar',
     data: { labels: b.windows.map((w) => w.from.slice(0, 4) + '–' + w.to.slice(2, 4)), datasets: [
       { label: `${rec.costBps} bps per side`, data: b.windows.map((w) => w.totalReturn * 100), backgroundColor: b.windows.map((w) => (w.totalReturn >= 0 ? pos : neg)) },
-      ...(rec.costComparison ? [{ label: 'Same rule without costs', data: rec.costComparison.sameRuleZeroCost.windows.map(w => w.totalReturn * 100), backgroundColor: '#8a5a9e' }] : []),
+      ...(rec.costComparison ? [{ label: 'Same rule without costs', data: rec.costComparison.sameRuleZeroCost.windows.map(w => w.totalReturn * 100), backgroundColor: sc(4) }] : []),
     ] },
     options: baseChartOptions({ plugins: { legend: { display: Boolean(rec.costComparison) }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${c.parsed.y.toFixed(1)}%` } } } }),
   });
@@ -721,8 +769,10 @@ function renderStrategy(rec, ch) {
       labels: ch.dates,
       datasets: [
         ds('Close', ch.close, css('--ink')),
-        ds('SMA 50', ch.sma50, '#3b8ea5'),
-        ds('SMA 200', ch.sma200, '#c38d2f'),
+        ds('SMA 21', ch.sma21, sc(7), { borderWidth: 1.2 }),
+        ds('SMA 51', ch.sma51, sc(5), { borderWidth: 1.2 }),
+        ds('SMA 50', ch.sma50, sc(3)),
+        ds('SMA 200', ch.sma200, sc(2)),
         ds('Bollinger upper', ch.bbUpper, css('--line'), { borderDash: [4, 3], borderWidth: 1 }),
         ds('Bollinger lower', ch.bbLower, css('--line'), { borderDash: [4, 3], borderWidth: 1 }),
       ],
@@ -731,7 +781,7 @@ function renderStrategy(rec, ch) {
   });
   chart($('#rsiChart'), {
     type: 'line',
-    data: { labels: ch.dates, datasets: [ds('RSI 14', ch.rsi, '#8a5a9e')] },
+    data: { labels: ch.dates, datasets: rsiDatasets(ch, ds) },
     options: baseChartOptions({ scales: { x: { display: false }, y: { min: 0, max: 100, ticks: { stepSize: 30, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
   });
 
@@ -962,6 +1012,7 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
   const relativeRows = a.relative.available
     ? `<dl class="facts">
         <dt>Benchmark</dt><dd>${esc(a.relative.bench)}</dd>
+        <dt>Relative strength 21d / 51d</dt><dd><span class="${signCls(a.relative.rs21)}">${pct(a.relative.rs21)}</span> / <span class="${signCls(a.relative.rs51)}">${pct(a.relative.rs51)}</span></dd>
         <dt>Relative strength 3m / 6m / 1y</dt><dd>${pct(a.relative.rs63)} / ${pct(a.relative.rs126)} / ${pct(a.relative.rs252)}</dd>
         <dt>Beta</dt><dd>${num(a.relative.beta)}</dd>
         <dt>Annualized alpha</dt><dd class="${signCls(a.relative.alpha)}">${pct(a.relative.alpha)}</dd>
@@ -1039,10 +1090,13 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
           <section class="card"><h2>Score components</h2><div class="components">${components}</div></section>
           <section class="card"><h2>Indicators</h2>
             <dl class="facts tight-facts">
+              ${metric('SMA 21 / 51', `${usd(a.indicators.sma21)} / ${usd(a.indicators.sma51)} · ${a.indicators.sma21 == null || a.indicators.sma51 == null ? '—' : a.indicators.sma21 > a.indicators.sma51 ? 'short-term uptrend' : 'short-term downtrend'}`)}
               ${metric('SMA 50', usd(a.indicators.sma50))}
               ${metric('SMA 200', usd(a.indicators.sma200))}
               ${metric('EMA 20', usd(a.indicators.ema20))}
               ${metric('RSI 14', num(a.indicators.rsi14, 1))}
+              ${metric('RSI 21', `${num(a.indicators.rsi21, 1)} · ${a.indicators.rsi21 == null ? '—' : a.indicators.rsi21 < 35 ? 'oversold' : a.indicators.rsi21 > 65 ? 'overbought' : 'neutral'}`)}
+              ${metric('RSI 51', `${num(a.indicators.rsi51, 1)} · ${a.indicators.rsi51 == null ? '—' : a.indicators.rsi51 > 55 ? 'positive momentum' : a.indicators.rsi51 < 45 ? 'negative momentum' : 'no clear momentum'}`)}
               ${metric('MACD hist', num(a.indicators.macdHist, 3))}
               ${metric('ATR 14', `${usd(a.indicators.atr14)} · ${pct(a.indicators.atrPct)}`)}
               ${metric('ADX 14', `${num(a.indicators.adx14, 1)} (+DI ${num(a.indicators.plusDI, 1)} / −DI ${num(a.indicators.minusDI, 1)})`)}
@@ -1118,20 +1172,22 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
       labels: chartData.dates,
       datasets: [
         ds('Close', chartData.close, css('--ink'), { borderWidth: 2 }),
-        ds('SMA 50', chartData.sma50, '#3b8ea5'),
-        ds('SMA 200', chartData.sma200, '#c38d2f'),
+        ds('SMA 21', chartData.sma21, sc(7), { borderWidth: 1.2 }),
+        ds('SMA 51', chartData.sma51, sc(5), { borderWidth: 1.2 }),
+        ds('SMA 50', chartData.sma50, sc(3)),
+        ds('SMA 200', chartData.sma200, sc(2)),
         ds('Bollinger upper', chartData.bbUpper, css('--line'), { borderDash: [3, 3], borderWidth: 1 }),
         ds('Bollinger lower', chartData.bbLower, css('--line'), { borderDash: [3, 3], borderWidth: 1 }),
-        ds('Donchian high', chartData.donchianHigh, '#8a5a9e', { borderDash: [4, 3], borderWidth: 1 }),
-        ds('Donchian low', chartData.donchianLow, '#8a5a9e', { borderDash: [4, 3], borderWidth: 1 }),
-        ds('VWAP 20', chartData.vwap, '#b4544a', { borderDash: [2, 2], borderWidth: 1 }),
+        ds('Donchian high', chartData.donchianHigh, sc(4), { borderDash: [4, 3], borderWidth: 1 }),
+        ds('Donchian low', chartData.donchianLow, sc(4), { borderDash: [4, 3], borderWidth: 1 }),
+        ds('VWAP 20', chartData.vwap, sc(5), { borderDash: [2, 2], borderWidth: 1 }),
       ],
     },
     options: baseChartOptions(),
   });
   chart($('#researchRsiChart'), {
     type: 'line',
-    data: { labels: chartData.dates, datasets: [ds('RSI 14', chartData.rsi, '#8a5a9e')] },
+    data: { labels: chartData.dates, datasets: rsiDatasets(chartData, ds) },
     options: baseChartOptions({ scales: { x: { display: false }, y: { min: 0, max: 100, ticks: { stepSize: 30, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
   });
   chart($('#researchMacdChart'), {
@@ -1141,17 +1197,17 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
   });
   chart($('#researchStochChart'), {
     type: 'line',
-    data: { labels: chartData.dates, datasets: [ds('%K', chartData.stochK, '#3b8ea5'), ds('%D', chartData.stochD, '#c38d2f')] },
+    data: { labels: chartData.dates, datasets: [ds('%K', chartData.stochK, sc(3)), ds('%D', chartData.stochD, sc(2))] },
     options: baseChartOptions({ scales: { x: { display: false }, y: { min: 0, max: 100, ticks: { stepSize: 25, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
   });
   chart($('#researchObvChart'), {
     type: 'line',
-    data: { labels: chartData.dates, datasets: [ds('OBV', chartData.obv, '#b4544a', { fill: true, backgroundColor: css('--sell-bg') })] },
+    data: { labels: chartData.dates, datasets: [ds('OBV', chartData.obv, sc(5), { fill: true, backgroundColor: css('--sell-bg') })] },
     options: baseChartOptions({ plugins: { legend: { display: false } } }),
   });
   chart($('#researchAdxChart'), {
     type: 'line',
-    data: { labels: chartData.dates, datasets: [ds('ADX', chartData.adx, '#8a5a9e'), ds('+DI', chartData.plusDI, css('--pos')), ds('−DI', chartData.minusDI, css('--neg'))] },
+    data: { labels: chartData.dates, datasets: [ds('ADX', chartData.adx, sc(4)), ds('+DI', chartData.plusDI, css('--pos')), ds('−DI', chartData.minusDI, css('--neg'))] },
     options: baseChartOptions(),
   });
   wireSectorStress(params.portfolioId);
@@ -1164,7 +1220,7 @@ views.research = async () => {
   state.prefill = null;
   main.innerHTML = `
     <h1>Research</h1>
-    <p class="lede">Trader-grade analytics and a grounded analyst brief. The application computes every number; the brief only narrates the facts shown beside it. Headlines, when present, are context only and never reach orders, fills, quotes or scores.</p>
+    <p class="lede">What a trader checks before buying one stock: trend, momentum, risk and how it compares with the market. The app calculates every number; the written summary only describes those numbers and never places or changes an order.</p>
     <form class="inline" id="researchForm">
       <label class="field">Ticker<input name="ticker" value="${esc(ticker)}" required style="width:110px;text-transform:uppercase" /></label>
       <label class="field">Horizon
@@ -1212,7 +1268,8 @@ views.research = async () => {
 // names (server merges the local universe with Yahoo symbol search). Arrow keys move,
 // Enter or click picks, Escape closes. `onPick` runs after the input is filled in;
 // `onExact` runs when the typed text is itself one of the suggested tickers.
-function tickerSuggest(input, list, onPick, onExact) {
+// With `actions`, each row also offers Analyze / Trade buttons and `onPick` gets the choice.
+function tickerSuggest(input, list, onPick, onExact, { actions = false } = {}) {
   let items = [];
   let active = -1;
   let seq = 0;
@@ -1241,22 +1298,24 @@ function tickerSuggest(input, list, onPick, onExact) {
       list.innerHTML = `<li class="ac-empty">${esc(note || `No US stocks match "${needle}"`)}</li>`;
     } else {
       list.innerHTML = items.map((it, i) => `
-        <li id="tickerOpt${i}" role="option" aria-selected="false" data-i="${i}">
+        <li id="${list.id}-opt${i}" role="option" aria-selected="false" data-i="${i}">
           <span class="ac-ticker">${mark(it.ticker, needle)}</span>
           <span class="ac-name">${mark(it.name || '', needle)}</span>
-          <span class="ac-tag">${it.inUniverse ? 'Universe' : esc(it.type === 'ETF' ? 'ETF' : it.exchange || it.sector || '')}</span>
+          <span class="ac-tag">${it.inUniverse ? 'Universe' : esc(it.type === 'ETF' ? 'ETF' : it.exchange || it.sector || '')}${actions
+            ? `<span class="ac-acts"><button type="button" class="small ghost" tabindex="-1" data-act="research">Analyze</button><button type="button" class="small" tabindex="-1" data-act="trade">Trade</button></span>`
+            : ''}</span>
         </li>`).join('') + (note ? `<li class="ac-empty">${esc(note)}</li>` : '');
     }
     list.hidden = false;
     input.setAttribute('aria-expanded', 'true');
     active = -1;
   };
-  const pick = (i) => {
+  const pick = (i, act) => {
     const it = items[i];
     if (!it) return;
     input.value = it.ticker;
     close();
-    onPick?.(it);
+    onPick?.(it, act);
   };
   const search = async () => {
     const text = input.value.trim();
@@ -1293,7 +1352,7 @@ function tickerSuggest(input, list, onPick, onExact) {
     const li = e.target.closest('[role=option]');
     if (!li) return;
     e.preventDefault();
-    pick(Number(li.dataset.i));
+    pick(Number(li.dataset.i), e.target.closest('[data-act]')?.dataset.act);
   });
   input.addEventListener('blur', () => setTimeout(close, 100));
 }
@@ -1304,7 +1363,7 @@ views.trade = async () => {
   state.prefill = null;
   main.innerHTML = `
     <h1>Trade</h1>
-    <p class="lede">Virtually buy or sell shares; no real trade is sent. In external-quote mode, MARKET orders fill at the latest valid provider price. Offline demo mode pools MARKET orders into baskets. LIMIT orders wait until a valid quote reaches the limit. STOP orders wait until the price crosses the stop, then trade at the market. Add a stop-loss to a buy to sell automatically if the price falls.</p>
+    <p class="lede">Buy or sell with simulated money; nothing is sent to a real broker. Market orders trade at the current price, limit orders wait for your price, and stop orders trade once the price crosses your stop. Add a stop-loss to a buy to sell automatically if the price falls.</p>
     <div class="grid two">
       <section class="card">
         <h2>New order</h2>
@@ -1317,11 +1376,31 @@ views.trade = async () => {
                 role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="tickerList" />
               <ul id="tickerList" class="ac-list" role="listbox" aria-label="Matching stocks" hidden></ul>
             </div>
-            <label class="field">Side<select name="side"><option>BUY</option><option>SELL</option></select></label>
-            <label class="field">Quantity<input name="quantity" type="number" min="1" step="1" value="10" required style="width:100px" /></label>
-            <label class="field">Type<select name="type"><option value="MARKET">MARKET</option><option value="LIMIT">LIMIT</option><option value="STOP">STOP (stop order)</option></select></label>
-            <label class="field" id="limitField" hidden>Limit price<input name="limitPrice" type="number" min="0.01" step="0.01" style="width:110px" /></label>
-            <label class="field" id="stopField" hidden>Stop price<input name="stopPrice" type="number" min="0.01" step="0.01" style="width:110px" /></label>
+            <div class="seg-field" role="radiogroup" aria-label="Buy or sell">Side
+              <div class="seg side">
+                <input type="radio" id="sideBuy" name="side" value="BUY" checked /><label for="sideBuy">Buy</label>
+                <input type="radio" id="sideSell" name="side" value="SELL" /><label for="sideSell">Sell</label>
+              </div>
+            </div>
+            <div class="field">
+              <label for="qtyInput">Shares</label>
+              <div class="stepper">
+                <button type="button" data-step="-1" aria-label="One share fewer">−</button>
+                <input id="qtyInput" name="quantity" type="number" min="1" step="1" value="10" required inputmode="numeric" />
+                <button type="button" data-step="1" aria-label="One share more">+</button>
+              </div>
+            </div>
+          </div>
+          <div class="inline" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+            <div class="seg-field" role="radiogroup" aria-label="Order type">Order type
+              <div class="seg">
+                <input type="radio" id="typeMarket" name="type" value="MARKET" checked /><label for="typeMarket" title="Trade now at the current price">Market</label>
+                <input type="radio" id="typeLimit" name="type" value="LIMIT" /><label for="typeLimit" title="Trade only at your price or better">Limit</label>
+                <input type="radio" id="typeStop" name="type" value="STOP" /><label for="typeStop" title="Trade at the market once the price crosses your stop">Stop</label>
+              </div>
+            </div>
+            <label class="field" id="limitField" hidden>Limit price<input name="limitPrice" type="number" min="0.01" step="0.01" style="width:120px" /></label>
+            <label class="field" id="stopField" hidden>Stop price<input name="stopPrice" type="number" min="0.01" step="0.01" style="width:120px" /></label>
           </div>
           <div id="stopLossRow" class="stop-loss">
             <label class="check"><input type="checkbox" name="useStopLoss" /> Add a stop-loss</label>
@@ -1334,7 +1413,8 @@ views.trade = async () => {
           </div>
           <div id="stopHint" class="note" hidden></div>
           <div id="quoteBox" class="muted">Enter a ticker to see its quote.</div>
-          <div><button>Place order</button></div>
+          <div id="orderPreview" class="order-preview" hidden></div>
+          <div><button id="placeBtn" class="big buy">Place order</button></div>
         </form>
       </section>
       <section class="card">
@@ -1374,6 +1454,40 @@ views.trade = async () => {
     }
     renderStopHint();
   };
+  // Live summary under the form: what the order does, its estimated cost or proceeds,
+  // and what is left; the main button says the same thing ("Buy 10 AAPL").
+  let fundsNow = null;
+  const renderPreview = () => {
+    const side = form.side.value;
+    const qty = Number(form.quantity.value) || 0;
+    const t = form.ticker.value.trim().toUpperCase();
+    const btn = $('#placeBtn');
+    btn.className = `big ${side === 'BUY' ? 'buy' : 'sell'}`;
+    btn.textContent = t && qty ? `${side === 'BUY' ? 'Buy' : 'Sell'} ${qty} ${t}` : 'Place order';
+    const box = $('#orderPreview');
+    const type = form.type.value;
+    const px = type === 'LIMIT' && Number(form.limitPrice.value) > 0 ? Number(form.limitPrice.value)
+      : type === 'STOP' && Number(form.stopPrice.value) > 0 ? Number(form.stopPrice.value) : lastPrice;
+    if (!t || !qty || !px || t !== quoted) { box.hidden = true; return; }
+    const amount = px * qty;
+    let right = '';
+    if (side === 'BUY' && fundsNow) {
+      const left = fundsNow.availableCash - amount;
+      right = left < 0
+        ? `<span class="warn">Needs ${usd(amount)}; only ${usd(fundsNow.availableCash)} available</span>`
+        : `<span class="muted">Leaves ${usd(left)} available</span>`;
+    } else if (side === 'SELL') {
+      const h = holdingsNow.find((x) => x.ticker === t);
+      const free = h ? h.shares - h.reservedShares : 0;
+      right = free < qty
+        ? `<span class="warn">You have ${free} free share${free === 1 ? '' : 's'} of ${esc(t)}</span>`
+        : `<span class="muted">${h ? `${usd((px - h.avgCost) * qty)} vs. your average cost` : ''}</span>`;
+    }
+    const verb = side === 'BUY' ? 'Estimated cost' : 'Estimated proceeds';
+    const basis = type === 'MARKET' ? 'at the current price' : type === 'LIMIT' ? 'at your limit' : 'at your stop';
+    box.innerHTML = `<span>${verb} <strong>${usd(amount)}</strong> <span class="muted">${qty} × ${usd(px)} ${basis}</span></span>${right}`;
+    box.hidden = false;
+  };
   const entryPrice = () => (form.type.value === 'LIMIT' && Number(form.limitPrice.value) > 0 ? Number(form.limitPrice.value) : lastPrice);
   const renderStopHint = () => {
     const hint = $('#stopHint');
@@ -1404,8 +1518,20 @@ views.trade = async () => {
     hint.hidden = !text;
     hint.innerHTML = text;
   };
-  for (const name of ['type', 'side', 'useStopLoss']) form[name].addEventListener('change', syncOrderFields);
-  for (const name of ['quantity', 'stopPrice', 'stopLossPrice', 'limitPrice']) form[name].addEventListener('input', renderStopHint);
+  // Side and type are radio groups, so listen on the form rather than on one element.
+  form.addEventListener('change', (e) => {
+    if (['type', 'side', 'useStopLoss'].includes(e.target.name)) syncOrderFields();
+    renderPreview();
+  });
+  form.addEventListener('input', (e) => {
+    if (['quantity', 'stopPrice', 'stopLossPrice', 'limitPrice'].includes(e.target.name)) renderStopHint();
+    renderPreview();
+  });
+  form.querySelectorAll('[data-step]').forEach((b) => b.addEventListener('click', () => {
+    form.quantity.value = Math.max(1, (Number(form.quantity.value) || 0) + Number(b.dataset.step));
+    renderStopHint();
+    renderPreview();
+  }));
   $('#stopLossRow').addEventListener('click', (e) => {
     const b = e.target.closest('[data-sl]');
     if (!b || !entryPrice()) return;
@@ -1433,6 +1559,7 @@ views.trade = async () => {
         `<span class="muted">as of ${qt.asOf ? new Date(qt.asOf).toLocaleString() : '—'}${sim ? ` · simulated from ${esc(qt.underlyingSource ?? 'cached close')}${range}` : qt.source ? ' · ' + esc(qt.source) : ''}${qt.marketState ? ` · ${esc(qt.marketState)} · ${esc(qt.note)}` : ''}</span>`;
       if (!form.limitPrice.value && qt.price) form.limitPrice.value = qt.price.toFixed(2);
       if (newStock) syncOrderFields(); else renderStopHint();
+      renderPreview();
     } catch (err) {
       quoted = null;
       lastPrice = null;
@@ -1467,8 +1594,7 @@ views.trade = async () => {
       const res = await fetch('/api/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, portfolioId: state.portfolioId, quantity: Number(body.quantity) }) });
       const o = await res.json();
       if (!res.ok && res.status !== 422) throw new Error(o.error);
-      if (o.status === 'REJECTED') toast(`Rejected: ${o.rejectReason}`, true);
-      else toast(`Order #${o.orderId} ${o.status}${o.basketId ? ` in basket #${o.basketId}` : ''}${o.stopLossPrice ? ` · stop-loss ${usd(o.stopLossPrice)} placed when it fills` : ''}`);
+      toast(orderMessage(o), o.status === 'REJECTED');
       refresh();
     });
   });
@@ -1481,6 +1607,8 @@ views.trade = async () => {
   async function refresh() {
     const [s, orders] = await Promise.all([api(`/portfolios/${state.portfolioId}`), api(`/portfolios/${state.portfolioId}/orders`)]);
     holdingsNow = s.holdings;
+    fundsNow = s;
+    renderPreview();
     $('#fundsBox').innerHTML = `<dl class="facts">
       <dt>Cash</dt><dd>${usd(s.cash)}</dd><dt>Reserved for open buys</dt><dd>${usd(s.reservedCash)}</dd>
       <dt>Available</dt><dd><strong>${usd(s.availableCash)}</strong></dd>
@@ -1685,7 +1813,7 @@ function renderSimulation(r) {
     type: 'line',
     data: { labels: r.equity.map(p => p.date), datasets: [
       { label: 'Strategy equity', data: r.equity.map(p => p.equity), borderColor: css('--accent'), pointRadius: 0 },
-      { label: 'Buy & hold: full initial capital', data: r.equity.map(p => p.benchmarkEquity), borderColor: '#8a5a9e', pointRadius: 0, borderDash: [5, 3] },
+      { label: 'Buy & hold: full initial capital', data: r.equity.map(p => p.benchmarkEquity), borderColor: sc(4), pointRadius: 0, borderDash: [5, 3] },
     ] }, options: baseChartOptions(),
   });
 }
@@ -1715,13 +1843,58 @@ async function render() {
     else a.removeAttribute('aria-current');
   });
   main.innerHTML = '<p class="muted"><span class="spinner"></span>Loading…</p>';
+  main.classList.remove('enter');
   try {
     await (views[view] || views.dashboard)();
   } catch (err) {
-    main.innerHTML = `<h1>Something went wrong</h1><p class="neg">${esc(err.message)}</p>`;
+    main.innerHTML = `<h1>This page could not load</h1><p class="neg">${esc(err.message)}</p><p><button class="ghost" onclick="location.reload()">Reload</button></p>`;
   }
+  // One short fade when a page opens, so it is clear the content changed.
+  void main.offsetWidth;
+  main.classList.add('enter');
   main.focus({ preventScroll: true });
 }
+
+// ---------- light / dark switch ----------
+const SUN = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3.2" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+const MOON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+const isDark = () => document.documentElement.dataset.theme
+  ? document.documentElement.dataset.theme === 'dark'
+  : matchMedia('(prefers-color-scheme: dark)').matches;
+function paintThemeToggle() {
+  const b = $('#themeToggle');
+  b.innerHTML = isDark() ? SUN : MOON;
+  b.title = isDark() ? 'Switch to light' : 'Switch to dark';
+}
+$('#themeToggle').addEventListener('click', () => {
+  const next = isDark() ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('theme', next); } catch {}
+  paintThemeToggle();
+  render(); // charts read colors when drawn, so redraw them in the new theme
+});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  if (!document.documentElement.dataset.theme) { paintThemeToggle(); render(); }
+});
+paintThemeToggle();
+
+// ---------- look up a stock (top bar) ----------
+// Enter or click opens Research for the stock; the Trade button opens the order form.
+const openStock = (it, act = 'research') => {
+  $('#globalSearch').value = '';
+  $('#globalSearch').blur();
+  state.prefill = { ticker: it.ticker };
+  if (location.hash === `#${act}`) render();
+  else location.hash = act;
+};
+tickerSuggest($('#globalSearch'), $('#globalList'), openStock, null, { actions: true });
+document.addEventListener('keydown', (e) => {
+  const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+  if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    $('#globalSearch').focus();
+  }
+});
 
 window.addEventListener('hashchange', render);
 await loadInvestors();

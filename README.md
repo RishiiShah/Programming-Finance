@@ -148,10 +148,14 @@ backtests and the strategy advisor are unchanged. `GET /api/market/live` include
 
 ## Methods and validation
 
-SMA 50/200, EMA20, RSI14, MACD12/26/9 and Bollinger20/2 provide technical signals.
-Strategy ranking evaluates SMA, RSI, MACD, Bollinger, EMA trend, Donchian breakout,
-RSI trend-pullback and buy-and-hold rules over historical windows (22 strategy/cadence
-combinations); risk tolerance controls drawdown penalties. Signals at a close
+SMA 50/200, SMA 21/51, EMA20, RSI14, RSI21, RSI51, MACD12/26/9 and Bollinger20/2
+provide technical signals. Strategy ranking evaluates SMA 50/200, SMA 21/51 crossover,
+RSI14 reversion, RSI21 reversion (35/65 bands), RSI51 momentum (above 55 / below 45),
+MACD, Bollinger, EMA trend, Donchian breakout, RSI trend-pullback and buy-and-hold
+rules over historical windows (31 strategy/cadence combinations); risk tolerance
+controls drawdown penalties. Research adds 21- and 51-trading-day relative strength
+versus SPY next to the 3/6/12-month values; SMA 21/51, RSI 21/51 and 21-day
+relative strength also feed the composite score. Signals at a close
 execute at the next open in backtests. Execution costs default to zero; optional
 per-side basis points represent combined fees and slippage. Dividends and taxes
 are excluded. The optional Kelly criterion is not implemented.

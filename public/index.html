@@ -4,40 +4,57 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Paper Trader</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231f6f5c'/%3E%3Ctext x='32' y='43' font-family='Helvetica,Arial' font-size='28' font-weight='700' fill='%23fff' text-anchor='middle'%3EPT%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M10 4h30l14 14v42H10z' fill='%2327408b'/%3E%3Cpath d='M40 4v14h14z' fill='%23dfe6f6'/%3E%3Crect x='18' y='44' width='28' height='5' fill='%23f5cf4f'/%3E%3Crect x='18' y='34' width='28' height='4' fill='%23fff'/%3E%3Crect x='18' y='25' width='18' height='4' fill='%23fff'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    // Apply a saved light/dark choice before the page paints.
+    try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
+  </script>
   <link rel="stylesheet" href="styles.css" />
   <!-- Vendored so the demo works without internet access (Chart.js 4.4.1, MIT). -->
   <script src="vendor/chart.umd.min.js"></script>
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark">PT</span>
-      <div>
-        <div class="brand-name">Paper Trader</div>
-        <div class="brand-sub">Programming Finance · simulated trading only</div>
-      </div>
+    <a class="brand" href="#dashboard">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-text">
+        <span class="brand-name">Paper Trader</span>
+        <span class="brand-sub">Practice trading with simulated money</span>
+      </span>
+    </a>
+    <div class="search ac" role="search">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.6"/><path d="M11 11l3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <input id="globalSearch" type="search" placeholder="Look up a stock or company" autocomplete="off" spellcheck="false"
+        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="globalList" aria-label="Look up a stock" />
+      <kbd aria-hidden="true">/</kbd>
+      <ul id="globalList" class="ac-list" role="listbox" aria-label="Matching stocks" hidden></ul>
     </div>
     <div class="context">
-      <label>Investor <select id="investorSelect"></select></label>
-      <label>Portfolio <select id="portfolioSelect"></select></label>
+      <label><span>Investor</span> <select id="investorSelect" aria-label="Investor"></select></label>
+      <label><span>Portfolio</span> <select id="portfolioSelect" aria-label="Portfolio"></select></label>
+      <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch between light and dark"></button>
     </div>
   </header>
 
   <div class="layout">
-    <nav class="sidenav" id="nav">
-      <a href="#setup" data-view="setup"><span class="uc">UC-1/2</span>Setup</a>
-      <a href="#dashboard" data-view="dashboard"><span class="uc">UC-8</span>Dashboard</a>
-      <a href="#suggestions" data-view="suggestions"><span class="uc">UC-3</span>Suggestions</a>
-      <a href="#strategy" data-view="strategy"><span class="uc">UC-4</span>Strategy advisor</a>
-      <a href="#simulation" data-view="simulation"><span class="uc">SIM</span>Historical simulation</a>
-      <a href="#research" data-view="research"><span class="uc">R2</span>Research</a>
-      <a href="#trade" data-view="trade"><span class="uc">UC-5</span>Trade</a>
-      <a href="#hedge" data-view="hedge"><span class="uc">UC-6</span>Hedge</a>
-      <a href="#baskets" data-view="baskets"><span class="uc">UC-7</span>Baskets</a>
-      <a href="#console" data-view="console"><span class="uc">LOG</span>Console</a>
+    <nav class="sidenav" id="nav" aria-label="Sections">
+      <p class="nav-group">Portfolio</p>
+      <a href="#dashboard" data-view="dashboard"><span class="label">Dashboard</span><span class="uc" title="Use case 8: portfolio value">UC-8</span></a>
+      <a href="#trade" data-view="trade"><span class="label">Trade</span><span class="uc" title="Use case 5: orders">UC-5</span></a>
+      <a href="#baskets" data-view="baskets"><span class="label">Baskets</span><span class="uc" title="Use case 7: basket trades">UC-7</span></a>
+      <a href="#hedge" data-view="hedge"><span class="label">Hedge</span><span class="uc" title="Use case 6: coupled investment">UC-6</span></a>
+      <p class="nav-group">Research</p>
+      <a href="#suggestions" data-view="suggestions"><span class="label">Suggestions</span><span class="uc" title="Use case 3: suggested stocks">UC-3</span></a>
+      <a href="#strategy" data-view="strategy"><span class="label">Strategy advisor</span><span class="uc" title="Use case 4: strategy advice">UC-4</span></a>
+      <a href="#research" data-view="research"><span class="label">Research</span><span class="uc" title="Report 2 analytics">R2</span></a>
+      <a href="#simulation" data-view="simulation"><span class="label">Historical simulation</span></a>
+      <div class="nav-foot">
+        <a href="#setup" data-view="setup"><span class="label">Setup</span><span class="uc" title="Use cases 1 and 2: investors and portfolios">UC-1/2</span></a>
+        <a href="#console" data-view="console"><span class="label">Console</span></a>
+      </div>
     </nav>
     <main id="main" tabindex="-1"></main>
   </div>
