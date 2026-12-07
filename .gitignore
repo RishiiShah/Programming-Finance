@@ -15,6 +15,11 @@ npm-debug.log*
 # macOS
 .DS_Store
 
+# local secrets / env files
+.env
+nvidia.env
+*.env.local
+
 # Disposable task files and generated outputs; retain the actual submission artifact.
 /tmp/
 /output/*

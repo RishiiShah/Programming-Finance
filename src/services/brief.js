@@ -134,6 +134,18 @@ function stockFactsFrom(analytics, rec, news) {
     add('news.1.title', 'news', 'Latest headline', item.title, 'text', item.title, { asOf: item.publishedAt, source: 'news' });
     add('news.1.source', 'news', 'Headline host', hostOf(item.url), 'text', hostOf(item.url), { asOf: item.publishedAt, source: 'news' });
     add('news.1.date', 'news', 'Headline date', item.publishedAt || 'unknown', 'text', String(item.publishedAt || 'unknown').slice(0, 10), { asOf: item.publishedAt, source: 'news' });
+    if (news.analysis) {
+      const aMeta = { asOf: news.fetchedAt ?? item.publishedAt, source: 'news-analysis' };
+      add('news.count', 'news', 'Headlines analyzed', news.items.length, 'count', integer(news.items.length), aMeta);
+      add('news.sentimentLabel', 'news', 'News sentiment', news.analysis.sentiment.label, 'text', news.analysis.sentiment.label, aMeta);
+      add('news.sentimentScore', 'news', 'News sentiment score', news.analysis.sentiment.score, 'score', num(news.analysis.sentiment.score), aMeta);
+      add('news.bullishCount', 'news', 'Bullish headlines', news.analysis.sentiment.bullish, 'count', integer(news.analysis.sentiment.bullish), aMeta);
+      add('news.bearishCount', 'news', 'Bearish headlines', news.analysis.sentiment.bearish, 'count', integer(news.analysis.sentiment.bearish), aMeta);
+      if (news.analysis.themes?.length) {
+        const topTheme = news.analysis.themes[0].topic.toLowerCase().replace(/_/g, ' ');
+        add('news.topTheme', 'news', 'Dominant news theme', topTheme, 'text', topTheme, aMeta);
+      }
+    }
   }
 
   return facts;
@@ -282,6 +294,16 @@ function stockTemplate(a, rec, news, facts) {
     insights.push({
       factIds: ['backtest.medianReturn', 'backtest.worstDrawdown'],
       text: `The ranked backtest for this horizon reports its median window return and worst drawdown beside this note.`,
+    });
+  }
+  if (news?.available && news.items?.length && news.analysis) {
+    const sentLabel = String(news.analysis.sentiment?.label || 'neutral').toLowerCase();
+    const topTheme = news.analysis.themes?.[0]?.topic
+      ? news.analysis.themes[0].topic.toLowerCase().replace(/_/g, ' ')
+      : 'general coverage';
+    insights.push({
+      factIds: news.analysis.themes?.length ? ['news.sentimentLabel', 'news.topTheme'] : ['news.sentimentLabel', 'news.count'],
+      text: `Recent headline sentiment reads ${sentLabel} around ${topTheme}; news stays context only and never alters quotes or signals.`,
     });
   }
 

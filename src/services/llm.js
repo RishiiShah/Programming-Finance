@@ -1,16 +1,60 @@
-// Optional OpenAI-compatible client for the grounded analyst brief. The key stays on
-// the server. A timeout or any transport/shape error is thrown to the caller, which
-// falls back to the deterministic template.
+// Optional OpenAI-compatible & NVIDIA NIM client for the grounded analyst brief and
+// Desk Assistant. The API key stays in server memory only and is never returned to clients.
 import { BANNED_PHRASES } from './verify.js';
 
+export const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
+export const NVIDIA_DEFAULT_MODEL = 'meta/llama-3.1-70b-instruct';
+export const OPENAI_BASE_URL = 'https://api.openai.com/v1';
+export const OPENAI_DEFAULT_MODEL = 'gpt-4o-mini';
+
+const rawEnvKey = process.env.AI_API_KEY || process.env.NVIDIA_API_KEY || '';
+const envKey = /PASTE_YOUR_KEY_HERE/i.test(rawEnvKey) ? '' : rawEnvKey.trim();
+const envIsNvidia = Boolean(
+  (!process.env.AI_API_KEY && process.env.NVIDIA_API_KEY) ||
+  envKey.startsWith('nvapi-') ||
+  (process.env.AI_BASE_URL || '').includes('nvidia.com'),
+);
+
 export const llmConfig = {
-  baseUrl: (process.env.AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, ''),
-  apiKey: process.env.AI_API_KEY || '',
-  model: process.env.AI_MODEL || 'gpt-4o-mini',
+  baseUrl: (process.env.AI_BASE_URL || (envIsNvidia ? NVIDIA_BASE_URL : OPENAI_BASE_URL)).replace(/\/+$/, ''),
+  apiKey: envKey,
+  model: process.env.AI_MODEL || process.env.NVIDIA_MODEL || (envIsNvidia ? NVIDIA_DEFAULT_MODEL : OPENAI_DEFAULT_MODEL),
   timeoutMs: Number(process.env.AI_TIMEOUT_MS || 20_000),
 };
 
 export const llmConfigured = () => Boolean(llmConfig.apiKey);
+export const llmProvider = () => (llmConfig.baseUrl.includes('nvidia.com') ? 'nvidia' : 'openai-compatible');
+
+export function configureLlm({ apiKey, provider, baseUrl, model } = {}) {
+  const cleanKey = apiKey === undefined ? llmConfig.apiKey : String(apiKey || '').trim();
+  const isNvidia = provider === 'nvidia' || cleanKey.startsWith('nvapi-') || String(baseUrl || '').includes('nvidia.com');
+
+  if (baseUrl !== undefined && String(baseUrl).trim()) {
+    const cleanUrl = String(baseUrl).trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/.+/.test(cleanUrl)) throw new Error('baseUrl must start with http:// or https://');
+    llmConfig.baseUrl = cleanUrl;
+  } else if (provider === 'nvidia' || (apiKey !== undefined && cleanKey.startsWith('nvapi-'))) {
+    llmConfig.baseUrl = NVIDIA_BASE_URL;
+  } else if (provider === 'openai') {
+    llmConfig.baseUrl = OPENAI_BASE_URL;
+  }
+
+  if (model !== undefined && String(model).trim()) {
+    llmConfig.model = String(model).trim();
+  } else if (isNvidia && llmConfig.model === OPENAI_DEFAULT_MODEL) {
+    llmConfig.model = NVIDIA_DEFAULT_MODEL;
+  } else if (provider === 'openai' && llmConfig.model === NVIDIA_DEFAULT_MODEL) {
+    llmConfig.model = OPENAI_DEFAULT_MODEL;
+  }
+
+  llmConfig.apiKey = cleanKey;
+  return {
+    configured: llmConfigured(),
+    provider: llmProvider(),
+    baseUrl: llmConfig.baseUrl,
+    model: llmConfig.model,
+  };
+}
 
 const SYSTEM_PROMPT = `You are a financial research narrator.
 You explain facts that the application has already computed. You never invent a number.
@@ -25,7 +69,26 @@ Return only JSON with this shape:
 function parseContent(content) {
   const raw = String(content || '').trim();
   const cleaned = raw.startsWith('```') ? raw.replace(/^```(?:json)?\s*/i, '').replace(/```$/, '').trim() : raw;
-  return JSON.parse(cleaned);
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
+    throw new Error('LLM returned non-JSON content');
+  }
+}
+
+async function callChatCompletion(body) {
+  return fetch(`${llmConfig.baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${llmConfig.apiKey}`,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(llmConfig.timeoutMs),
+  });
 }
 
 export async function generateBriefJson(facts, context = {}) {
@@ -43,26 +106,50 @@ export async function generateBriefJson(facts, context = {}) {
       source: f.source,
     })),
   };
-  const res = await fetch(`${llmConfig.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${llmConfig.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: llmConfig.model,
-      temperature: 0,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: JSON.stringify(packet) },
-      ],
-    }),
-    signal: AbortSignal.timeout(llmConfig.timeoutMs),
-  });
+  const payload = {
+    model: llmConfig.model,
+    temperature: 0,
+    response_format: { type: 'json_object' },
+    messages: [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: JSON.stringify(packet) },
+    ],
+  };
+  let res = await callChatCompletion(payload);
+  // Some OpenAI-compatible endpoints (including certain NVIDIA NIM models) reject response_format.
+  if ((res.status === 400 || res.status === 422) && payload.response_format) {
+    const { response_format, ...withoutFormat } = payload;
+    res = await callChatCompletion(withoutFormat);
+  }
   if (!res.ok) throw new Error(`LLM HTTP ${res.status}`);
   const json = await res.json();
   const content = json?.choices?.[0]?.message?.content;
   if (!content) throw new Error('LLM returned no content');
   return { candidate: parseContent(content), model: llmConfig.model };
+}
+
+const CHAT_SYSTEM_PROMPT = `You are Paper Trader Desk Assistant, a concise financial trading desk assistant.
+Use ONLY the computed facts provided in the JSON context packet. Never invent prices, percentages, or statistics.
+Do not give personalized financial advice or guaranteed predictions. Keep responses structured and concise.`;
+
+export async function generateChatReply(userMessage, contextPacket, history = []) {
+  if (!llmConfigured()) throw new Error('LLM not configured');
+  const recent = Array.isArray(history)
+    ? history.slice(-6).filter((m) => m && ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 600) }))
+    : [];
+  const res = await callChatCompletion({
+    model: llmConfig.model,
+    temperature: 0.2,
+    messages: [
+      { role: 'system', content: `${CHAT_SYSTEM_PROMPT}\nContext:\n${JSON.stringify(contextPacket)}` },
+      ...recent,
+      { role: 'user', content: String(userMessage).slice(0, 800) },
+    ],
+  });
+  if (!res.ok) throw new Error(`LLM HTTP ${res.status}`);
+  const json = await res.json();
+  const content = String(json?.choices?.[0]?.message?.content || '').trim();
+  if (!content) throw new Error('LLM returned no content');
+  return { reply: content, model: llmConfig.model };
 }

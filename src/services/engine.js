@@ -9,6 +9,7 @@ import { snapshotAll, SNAPSHOT_MIN_INTERVAL_MS } from './portfolio.js';
 import { pruneNews } from './news.js';
 import { marketConfig, marketTick } from './market.js';
 import { refreshPortfolioQuotes } from './live.js';
+import { botsConfig, stepBots } from './bots.js';
 
 const PRUNE_EVERY_MS = 3_600_000;
 let lastPrune = 0;
@@ -18,6 +19,7 @@ export function runCycle(now = new Date(), { force = false } = {}) {
 
   // Move the simulated market first so this cycle's fills and valuations use fresh prices.
   if (marketConfig.enabled) marketTick(now);
+  if (botsConfig.enabled) stepBots(now);
 
   for (const id of dueBaskets(now, force)) {
     submitBasket(id, now);

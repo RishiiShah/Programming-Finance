@@ -178,14 +178,23 @@ CREATE TABLE IF NOT EXISTS sim_event (
 -- cached so the UI and the demo never depend on the network. Display-only: news never
 -- influences quotes, fills, backtests or scores.
 CREATE TABLE IF NOT EXISTS news_item (
-  ticker        TEXT NOT NULL,
-  position      INTEGER NOT NULL,
-  fetched_at    TEXT NOT NULL,
-  title         TEXT NOT NULL,
-  url           TEXT NOT NULL,
-  published_at  TEXT,
-  snippet       TEXT,
-  score         REAL,
+  ticker               TEXT NOT NULL,
+  position             INTEGER NOT NULL,
+  fetched_at           TEXT NOT NULL,
+  title                TEXT NOT NULL,
+  url                  TEXT NOT NULL,
+  published_at         TEXT,
+  snippet              TEXT,
+  score                REAL,
+  publisher            TEXT,
+  provider             TEXT,
+  related_tickers_json TEXT,
+  sentiment_score      REAL,
+  sentiment_label      TEXT,
+  sentiment_confidence REAL,
+  topics_json          TEXT,
+  signals_json         TEXT,
+  relevance            REAL,
   PRIMARY KEY (ticker, position)
 );
 
@@ -224,6 +233,7 @@ CREATE TABLE IF NOT EXISTS live_quote (
   PRIMARY KEY (ticker, captured_at)
 );
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_news_item_fetched ON news_item(fetched_at);
 CREATE INDEX IF NOT EXISTS idx_ai_brief_key ON ai_brief(facts_hash, mode, prompt_version);
 CREATE INDEX IF NOT EXISTS idx_ai_brief_subject ON ai_brief(scope, subject, created_at);
 `;
@@ -239,7 +249,26 @@ export function initDb(file = process.env.DB_FILE || 'data/papertrade.db') {
   if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
   migrateOrdersForStops(db);
+  migrateNewsItems(db);
   return db;
+}
+
+function migrateNewsItems(d) {
+  const existing = new Set(d.prepare('PRAGMA table_info(news_item)').all().map((c) => c.name));
+  const additions = [
+    ['publisher', 'TEXT'],
+    ['provider', 'TEXT'],
+    ['related_tickers_json', 'TEXT'],
+    ['sentiment_score', 'REAL'],
+    ['sentiment_label', 'TEXT'],
+    ['sentiment_confidence', 'REAL'],
+    ['topics_json', 'TEXT'],
+    ['signals_json', 'TEXT'],
+    ['relevance', 'REAL'],
+  ];
+  for (const [col, type] of additions) {
+    if (!existing.has(col)) d.exec(`ALTER TABLE news_item ADD COLUMN ${col} ${type};`);
+  }
 }
 
 // Databases created before stop orders have `type IN ('MARKET','LIMIT')` and no stop

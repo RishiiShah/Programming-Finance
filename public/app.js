@@ -40,8 +40,73 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
 // Chart series colors come from the theme (--s1 … --s10), so they follow light/dark.
 const sc = (n) => css(`--s${n}`);
 const seriesPalette = () => Array.from({ length: 10 }, (_, i) => sc(i + 1));
-Chart.defaults.font.family = "'Schibsted Grotesk', 'Helvetica Neue', Arial, sans-serif";
-Chart.defaults.font.size = 12;
+Chart.defaults.font.family = "'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+Chart.defaults.font.size = 11.5;
+
+function jumpTo(view, ticker = null) {
+  if (ticker) state.prefill = { ticker };
+  if (location.hash === `#${view}`) render();
+  else location.hash = view;
+}
+
+function wireSymbolLinks(root = main) {
+  root.querySelectorAll('[data-jump-research]').forEach((el) =>
+    el.addEventListener('click', () => jumpTo('research', el.dataset.jumpResearch)),
+  );
+  root.querySelectorAll('[data-jump-trade]').forEach((el) =>
+    el.addEventListener('click', () => jumpTo('trade', el.dataset.jumpTrade)),
+  );
+}
+
+const lastTapePrices = new Map();
+const lastWatchPrices = new Map();
+
+function skeletonLines(n = 3) {
+  const widths = [92, 76, 84, 68, 88];
+  return `<div class="skeleton">${Array.from({ length: n }, (_, i) =>
+    `<div class="skeleton-line" style="width:${widths[i % widths.length]}%"></div>`,
+  ).join('')}</div>`;
+}
+
+function updateHeaderDesk(s = null, live = null) {
+  const eq = $('#headerEquity');
+  if (eq) {
+    if (s) {
+      eq.hidden = false;
+      eq.innerHTML = `<span class="muted" style="font-weight:500">NLV</span> <span>${usd(s.totalEquity)}</span> <span class="${signCls(s.totalReturn)}">${pct(s.totalReturn, 2)}</span>`;
+    } else {
+      eq.hidden = true;
+    }
+  }
+  const badge = $('#deskMarketBadge');
+  if (badge && live) {
+    if (!live.enabled) {
+      badge.className = 'desk-badge';
+      badge.textContent = 'CACHED';
+    } else if (live.source === 'yahoo-live') {
+      badge.className = 'desk-badge live';
+      badge.textContent = 'LIVE FEED';
+    } else if (live.practice) {
+      badge.className = 'desk-badge sim';
+      badge.textContent = `SIM D${live.practice.simDay} · ${live.practice.mood}`;
+    } else {
+      badge.className = 'desk-badge sim';
+      badge.textContent = 'SIMULATED';
+    }
+  }
+  const tape = $('#headerTape');
+  if (tape && live?.quotes) {
+    tape.innerHTML = live.quotes.slice(0, 6).map((q) => {
+      const prev = lastTapePrices.get(q.ticker);
+      lastTapePrices.set(q.ticker, q.price);
+      const flash = prev != null && q.price !== prev ? (q.price > prev ? ' flash-up' : ' flash-down') : '';
+      return `<button type="button" class="tape-chip${flash}" data-jump-research="${esc(q.ticker)}" title="Open ${esc(q.ticker)} in Terminal">` +
+        `<strong>${esc(q.ticker)}</strong> <span>${usd(q.price)}</span> ` +
+        `<span class="${signCls(q.changePct)}">${pct(q.changePct, 2)}</span></button>`;
+    }).join('');
+    wireSymbolLinks(tape);
+  }
+}
 
 function toast(msg, isErr = false) {
   const t = $('#toast');
@@ -125,6 +190,7 @@ $('#investorSelect').addEventListener('change', async (e) => {
 $('#portfolioSelect').addEventListener('change', (e) => {
   state.portfolioId = Number(e.target.value);
   localStorage.setItem('portfolioId', state.portfolioId);
+  api(`/portfolios/${state.portfolioId}`).then((s) => updateHeaderDesk(s, null)).catch(() => updateHeaderDesk(null, null));
   render();
 });
 
@@ -133,8 +199,12 @@ const views = {};
 
 views.setup = async () => {
   main.innerHTML = `
-    <h1>Setup</h1>
-    <p class="lede">Register investors (UC-1) and create portfolios with a 1, 2 or 5-year horizon (UC-2). Register at least two investors to see basket aggregation.</p>
+    <div class="page-bar">
+      <div class="page-bar-left">
+        <h1>Accounts &amp; Books</h1>
+        <p class="subline">Register investors (UC-1) and create portfolios with a 1, 2 or 5-year horizon (UC-2).</p>
+      </div>
+    </div>
     <div class="grid two">
       <section class="card">
         <h2>Register investor</h2>
@@ -217,22 +287,66 @@ function quoteSummary(s) {
   return `${okQuotes}/${s.holdings.length} quotes OK${oldestH != null ? ` · oldest ${oldestH}h` : ''} · ${sources}`;
 }
 
-function holdingsRows(holdings) {
-  return holdings.map((h) => `<tr>
-    <td><strong>${esc(h.ticker)}</strong> <span class="${signCls(h.unrealizedPnl)}">${h.quoteStatus !== 'OK' ? 'UNPRICED / STALE' : h.unrealizedPnl > 0 ? 'WINNER' : h.unrealizedPnl < 0 ? 'LOSER' : 'FLAT'}</span><div class="muted" style="font-size:11px;white-space:normal;max-width:120px">${esc(h.sector ?? '')}</div></td>
-    <td class="num">${h.shares}${h.reservedShares ? ` <span class="muted">(${h.reservedShares} res.)</span>` : ''}</td>
-    <td class="num">${usd(h.avgCost)}</td>
-    <td class="num">${usd(h.lastPrice)}${h.changePct != null ? `<div class="muted ${signCls(h.changePct)}" style="font-size:11px">${pct(h.changePct, 2)}</div>` : ''}</td>
-    <td class="num">${usd(h.marketValue)}</td>
-    <td class="num ${signCls(h.unrealizedPnl)}">${usd(h.unrealizedPnl)}</td>
-    <td>${h.source === 'simulated' ? '<span class="pill SIM">SIM</span>' : pill(h.quoteStatus)}${h.marketState ? `<div class="muted">${esc(h.marketState)}</div>` : ''}</td></tr>`).join('');
+function sortHoldings(holdings) {
+  const sort = state.posSort || { col: 'value', dir: -1 };
+  const dir = sort.dir;
+  return [...holdings].sort((a, b) => {
+    if (sort.col === 'ticker') return dir * a.ticker.localeCompare(b.ticker);
+    if (sort.col === 'pnl') return dir * ((a.unrealizedPnl ?? -Infinity) - (b.unrealizedPnl ?? -Infinity));
+    return dir * ((a.marketValue ?? -Infinity) - (b.marketValue ?? -Infinity));
+  });
 }
 
-function holdingsSection(holdings) {
-  return holdings.length ? `<div class="table-wrap"><table>
-    <thead><tr><th>Ticker</th><th class="num">Shares</th><th class="num">Avg cost</th><th class="num">Last</th><th class="num">Value</th><th class="num">Unrealized</th><th>Quote</th></tr></thead>
-    <tbody id="holdingsBody">${holdingsRows(holdings)}</tbody></table></div>`
-    : '<div class="empty">No positions yet. Try <a href="#suggestions">Suggestions</a> or <a href="#trade">Trade</a>.</div>';
+function holdingsRows(holdings, totalEquity = 0) {
+  return sortHoldings(holdings).map((h) => {
+    const wt = totalEquity > 0 && h.marketValue != null ? (h.marketValue / totalEquity) : null;
+    const costBasis = h.avgCost > 0 && h.shares > 0 ? h.avgCost * h.shares : null;
+    const retPct = costBasis && h.unrealizedPnl != null ? h.unrealizedPnl / costBasis : null;
+    const wtPct = wt != null ? Math.min(100, Math.max(0, wt * 100)) : 0;
+    return `<tr>
+      <td>
+        <span class="sym-link" data-jump-research="${esc(h.ticker)}" title="Open Research">${esc(h.ticker)}</span>
+        <span class="muted" style="font-size:10.5px;margin-left:4px">${esc(h.sector ?? '')}</span>
+      </td>
+      <td class="num">${h.shares}${h.reservedShares ? ` <span class="muted">(${h.reservedShares}r)</span>` : ''}</td>
+      <td class="num">${usd(h.avgCost)}</td>
+      <td class="num">${usd(h.lastPrice)}${h.changePct != null ? `<div class="muted ${signCls(h.changePct)}" style="font-size:10.5px">${pct(h.changePct, 2)}</div>` : ''}</td>
+      <td class="num">${usd(h.marketValue)}</td>
+      <td class="num">${wt != null ? `<span class="wt-wrap"><span>${(wt * 100).toFixed(1)}%</span><span class="wt-bar"><span style="width:${wtPct.toFixed(0)}%"></span></span></span>` : '—'}</td>
+      <td class="num ${signCls(h.unrealizedPnl)}">${usd(h.unrealizedPnl)}${retPct != null ? `<div style="font-size:10.5px">${pct(retPct, 1)}</div>` : ''}</td>
+      <td>${h.source === 'simulated' ? '<span class="pill SIM">SIM</span>' : pill(h.quoteStatus)}</td>
+      <td class="num"><span class="row-acts">
+        <button type="button" class="xs ghost" data-jump-trade="${esc(h.ticker)}">Trade</button>
+        <button type="button" class="xs ghost" data-jump-research="${esc(h.ticker)}">Chart</button>
+      </span></td>
+    </tr>`;
+  }).join('');
+}
+
+function holdingsSection(holdings, totalEquity = 0) {
+  if (!holdings.length) {
+    return '<div class="empty">No open positions. Use <a href="#suggestions">Screener</a> or <a href="#trade">Trade ticket</a> to open a position.</div>';
+  }
+  const sort = state.posSort || { col: 'value', dir: -1 };
+  const sCls = (col) => `sortable${sort.col === col ? (sort.dir > 0 ? ' sorted-asc' : ' sorted-desc') : ''}`;
+  const totalCost = holdings.reduce((a, h) => a + (h.avgCost || 0) * (h.shares || 0), 0);
+  const totalVal = holdings.reduce((a, h) => a + (h.marketValue || 0), 0);
+  const totalPnl = holdings.reduce((a, h) => a + (h.unrealizedPnl || 0), 0);
+  return `<div class="table-wrap tight"><table>
+    <thead><tr>
+      <th class="${sCls('ticker')}" data-sort="ticker">Symbol</th>
+      <th class="num">Qty</th><th class="num">Avg cost</th><th class="num">Last</th>
+      <th class="num ${sCls('value')}" data-sort="value">Mkt value</th>
+      <th class="num ${sCls('value')}" data-sort="value">Weight</th>
+      <th class="num ${sCls('pnl')}" data-sort="pnl">Unrealized</th>
+      <th>Feed</th><th></th>
+    </tr></thead>
+    <tbody id="holdingsBody">${holdingsRows(holdings, totalEquity)}</tbody></table></div>
+    <div class="blotter-foot">
+      <span>Basis ${usd(totalCost)}</span>
+      <span>Market ${usd(totalVal)}</span>
+      <span class="${signCls(totalPnl)}">Open P&amp;L ${usd(totalPnl)}</span>
+    </div>`;
 }
 
 function equityLabelFor(hist) {
@@ -249,97 +363,99 @@ function equityLabelFor(hist) {
 function renderMovers(live) {
   const el = $('#liveMovers');
   const meta = $('#liveUpdated');
+  const tapeBtn = $('#dashTabTape');
   if (!el) return;
+  updateHeaderDesk(state.dash?.latestSummary || null, live);
   if (!live?.enabled) {
-    el.innerHTML = '<div class="empty">Market simulation is off. Quotes come from the cached daily close.</div>';
-    if (meta) meta.textContent = 'simulation off';
+    el.innerHTML = '<div class="empty" style="margin:10px">Market simulation off. Valuations mark to cached daily close.</div>';
+    if (meta) meta.textContent = 'cached close';
+    if (tapeBtn) tapeBtn.hidden = true;
     return;
   }
   const pr = live.practice;
+  if (tapeBtn) tapeBtn.hidden = !pr;
   if (meta) {
     meta.textContent = pr
-      ? `simulated day ${pr.simDay} · 1 day ≈ ${Math.round(pr.secondsPerDay)}s · ${live.updatedAt ? new Date(live.updatedAt).toLocaleTimeString() : 'waiting'}`
-      : `tick ${(live.tickMs / 1000).toFixed(0)}s · ${live.updatedAt ? new Date(live.updatedAt).toLocaleTimeString() : 'waiting'}`;
+      ? `day ${pr.simDay} · ${live.updatedAt ? new Date(live.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'waiting'}`
+      : `${(live.tickMs / 1000).toFixed(0)}s · ${live.updatedAt ? new Date(live.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'waiting'}`;
   }
   const moodEl = $('#liveMood');
   if (moodEl) {
     moodEl.hidden = !pr;
-    if (pr) moodEl.innerHTML = `<span class="mood ${esc(pr.mood)}">${esc(pr.moodLabel)}</span> <span class="muted">${esc(pr.moodNote)} Since day ${pr.moodSinceDay}.</span>`;
+    if (pr) moodEl.innerHTML = `<span class="mood ${esc(pr.mood)}">${esc(pr.moodLabel)}</span> <span class="muted">${esc(pr.moodNote)} (day ${pr.moodSinceDay}+)</span>`;
   }
   const newsEl = $('#liveNews');
-  if (newsEl) {
-    newsEl.hidden = !pr;
-    if (pr) {
-      newsEl.innerHTML = `<h3>Market news <span class="muted">(simulated)</span></h3>` + (pr.events.length
-        ? `<ul class="sim-news">${pr.events.map((e) => `<li>
-            <span class="muted mono">Day ${e.simDay}</span>
-            <span>${esc(e.headline)}</span>
-            ${e.kind === 'MOOD' ? '<span class="pill">MOOD</span>' : `<span class="mono ${signCls(e.move)}">${pct(e.move, 1)}${e.kind === 'SHOCK' ? ' all stocks' : ''}</span>`}
-          </li>`).join('')}</ul>`
-        : '<div class="empty">No news yet. Company news, market shocks and mood changes appear here as they happen.</div>');
-    }
+  if (newsEl && pr) {
+    newsEl.innerHTML = pr.events.length
+      ? `<ul class="sim-news">${pr.events.map((e) => `<li>
+          <span class="muted mono">D${e.simDay}</span>
+          <span>${esc(e.headline)}</span>
+          ${e.kind === 'MOOD' ? '<span class="pill">MOOD</span>' : `<span class="mono ${signCls(e.move)}">${pct(e.move, 1)}</span>`}
+        </li>`).join('')}</ul>`
+      : '<div class="empty">No simulated market events yet.</div>';
   }
-  el.innerHTML = (live.quotes || []).map((q) => `<div class="mover">
-    <div class="t">${esc(q.ticker)}<span class="muted"> ${esc(q.companyName ?? '')}</span></div>
-    <div class="p ${signCls(q.changePct)}">${usd(q.price)} <span>${pct(q.changePct, 2)}</span></div>
-    ${live.source === 'yahoo-live' ? `<div class="muted">${esc(q.marketState)} · ${esc(q.status)} · price as of ${esc(new Date(q.asOf).toLocaleString())}</div>` : ''}
-  </div>`).join('') || '<div class="empty">No simulated quotes yet.</div>';
+  el.innerHTML = (live.quotes || []).length
+    ? `<div class="watch-list">${live.quotes.map((q) => {
+        const prev = lastWatchPrices.get(q.ticker);
+        lastWatchPrices.set(q.ticker, q.price);
+        const flash = prev != null && q.price !== prev ? (q.price > prev ? ' flash-up' : ' flash-down') : '';
+        return `<div class="watch-row">
+          <div class="watch-sym">
+            <span class="sym-link" data-jump-research="${esc(q.ticker)}">${esc(q.ticker)}</span>
+            <span class="name">${esc(q.companyName ?? '')}</span>
+          </div>
+          <div class="watch-px${flash}">${usd(q.price)}</div>
+          <div class="watch-chg ${signCls(q.changePct)}">${pct(q.changePct, 2)}</div>
+          <button type="button" class="xs ghost" data-jump-trade="${esc(q.ticker)}">Trade</button>
+        </div>`;
+      }).join('')}</div>`
+    : '<div class="empty" style="margin:10px">Waiting for quotes…</div>';
+  wireSymbolLinks(el);
 }
 
-function dashboardRiskCard(r) {
-  if (!r) return '<section class="card"><h2>Portfolio risk</h2><div class="empty">Risk metrics unavailable.</div></section>';
-  if (!r.available) {
-    return `<section class="card"><h2>Portfolio risk</h2>
-      <p class="note" style="margin-top:0">${esc(r.note ?? 'Risk metrics need more overlapping price history.')}</p>
-      <dl class="facts">
-        <dt>Positions</dt><dd>${r.positions}</dd>
-        <dt>Total equity</dt><dd>${usd(r.totalEquity)}</dd>
-      </dl>
-      <p class="note">Metrics appear once the current holdings share enough daily observations. <a href="#research">Open Research</a> for single-stock analytics.</p>
-    </section>`;
-  }
-  const heatClass = r.heat.warning ? 'neg' : '';
-  return `<section class="card">
-    <h2>Portfolio risk <span class="muted" style="font-size:12px;font-weight:400">vs ${esc(r.benchmark)}</span></h2>
-    <div class="grid kpis risk-kpis">
-      <div class="kpi"><div class="label">Beta</div><div class="value">${num(r.beta)}</div></div>
-      <div class="kpi"><div class="label">Annual volatility</div><div class="value">${r.volatility == null ? '—' : (r.volatility * 100).toFixed(1) + '%'}</div></div>
-      <div class="kpi"><div class="label">Sharpe</div><div class="value">${num(r.sharpe)}</div></div>
-      <div class="kpi"><div class="label">Max drawdown</div><div class="value neg">${pct(r.maxDrawdown)}</div></div>
-    </div>
-    <dl class="facts">
-      <dt>Daily VaR 95%</dt><dd>${pct(r.var95)}</dd>
-      <dt>Daily CVaR 95%</dt><dd>${pct(r.cvar95)}</dd>
-      <dt>Portfolio heat</dt><dd class="${heatClass}">${pct(r.heat.value)}${r.heat.warning ? ' · above warning line' : ''}</dd>
-      <dt>Stress test (${esc(r.benchmark)} −10%)</dt><dd class="neg">${usd(r.stressTest.estimatedLoss)}</dd>
-      <dt>Benchmark return</dt><dd class="${signCls(r.benchmarkReturn)}">${pct(r.benchmarkReturn)}</dd>
-      <dt>Portfolio return (window)</dt><dd class="${signCls(r.portfolioReturn)}">${pct(r.portfolioReturn)}</dd>
-      <dt>Concentration (HHI)</dt><dd>${num(r.concentration.hhi, 3)} · ${num(r.concentration.effectiveN, 1)} effective positions</dd>
-      <dt>Window</dt><dd>${esc(r.from ?? '—')} → ${esc(r.to ?? '—')} · ${r.observations} observations</dd>
-    </dl>
-    ${r.note ? `<p class="note">${esc(r.note)}</p>` : ''}
-    <p class="note" style="margin-bottom:0">Risk is computed from the current holdings marked over common price dates. <a href="#research">Open Research →</a></p>
-  </section>`;
-}
+function dashboardRiskRegimePanel(r, o) {
+  const heatPct = r?.heat?.value != null ? Math.min(100, Math.max(0, r.heat.value * 100 * 5)) : 0;
+  const strongest = o?.sectors?.slice(0, 2).filter((s) => s.relativeStrength != null) || [];
+  const regimeLabel = o ? o.regime.replace('-', ' ') : 'Unavailable';
 
-function dashboardRegimeCard(o) {
-  if (!o) return '<section class="card"><h2>Market regime</h2><div class="empty">Market overview unavailable.</div></section>';
-  const label = o.regime.replace('-', ' ');
-  const strongest = o.sectors.slice(0, 3).filter((s) => s.relativeStrength != null);
-  return `<section class="card">
-    <h2>Market regime <span class="muted" style="font-size:12px;font-weight:400">${o.evaluated}/${o.universeSize} evaluated</span></h2>
-    <div class="regime-banner ${esc(o.regime)}">
-      <strong>${esc(label)}</strong>
-      <span>${(o.breadth50 * 100).toFixed(0)}% above SMA 50 · ${(o.breadth200 * 100).toFixed(0)}% above SMA 200</span>
+  return `<section class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Risk &amp; Market Regime</span>
+      <span class="panel-tools"><a href="#research" style="font-size:11.5px;font-weight:600">Full analytics →</a></span>
     </div>
-    <dl class="facts">
-      <dt>Advancers / decliners</dt><dd>${o.advancers} / ${o.decliners}</dd>
-      <dt>Average RSI 14</dt><dd>${num(o.avgRsi, 1)}</dd>
-      <dt>Overbought / oversold</dt><dd>${o.pctRsiOver70 == null ? '—' : (o.pctRsiOver70 * 100).toFixed(0) + '%'} / ${o.pctRsiUnder30 == null ? '—' : (o.pctRsiUnder30 * 100).toFixed(0) + '%'}</dd>
-      <dt>${esc(o.benchmark.ticker)} 3-month return</dt><dd class="${signCls(o.benchmark.return63)}">${pct(o.benchmark.return63)}</dd>
-      <dt>Strongest sectors</dt><dd>${strongest.map((s) => `${esc(s.sector)} <span class="${signCls(s.relativeStrength)}">${pct(s.relativeStrength)}</span>`).join(' · ') || '—'}</dd>
-    </dl>
-    <p class="note" style="margin-bottom:0">Breadth counts the cached universe; sector strength is the sector's 3-month return minus the benchmark's. ${o.skipped.length ? `${o.skipped.length} ticker(s) skipped for insufficient data.` : ''}</p>
+    <div class="panel-body">
+      ${r && r.available ? `
+        <div class="risk-mini">
+          <div class="rm"><div class="k">Beta</div><div class="v">${num(r.beta)}</div></div>
+          <div class="rm"><div class="k">Ann. Vol</div><div class="v">${r.volatility == null ? '—' : (r.volatility * 100).toFixed(1) + '%'}</div></div>
+          <div class="rm"><div class="k">Sharpe</div><div class="v">${num(r.sharpe)}</div></div>
+          <div class="rm"><div class="k">Max DD</div><div class="v neg">${pct(r.maxDrawdown)}</div></div>
+        </div>
+        <div style="margin-bottom:10px">
+          <div style="display:flex;justify-content:space-between;font-size:11.5px">
+            <span class="muted">Portfolio heat (risk to stops)</span>
+            <span class="mono ${r.heat.warning ? 'neg' : ''}">${pct(r.heat.value)}${r.heat.warning ? ' · HIGH' : ''}</span>
+          </div>
+          <div class="heat-track"><div class="heat-fill ${r.heat.warning ? 'warn' : ''}" style="width:${heatPct.toFixed(0)}%"></div></div>
+        </div>
+        <dl class="facts" style="margin-bottom:10px">
+          <dt>VaR / CVaR 95%</dt><dd>${pct(r.var95)} / ${pct(r.cvar95)}</dd>
+          <dt>Stress (${esc(r.benchmark)} −10%)</dt><dd class="neg">${usd(r.stressTest.estimatedLoss)}</dd>
+          <dt>Concentration (HHI)</dt><dd>${num(r.concentration.hhi, 3)} (${num(r.concentration.effectiveN, 1)} eff.)</dd>
+        </dl>`
+      : `<p class="note" style="margin-top:0">${esc(r?.note ?? 'Add positions with overlapping price history for portfolio risk metrics.')}</p>`}
+      ${o ? `
+        <div class="regime-banner ${esc(o.regime)}">
+          <strong>${esc(regimeLabel)}</strong>
+          <span>${(o.breadth50 * 100).toFixed(0)}% &gt; SMA50 · ${(o.breadth200 * 100).toFixed(0)}% &gt; SMA200</span>
+        </div>
+        <dl class="facts">
+          <dt>Breadth (A / D)</dt><dd>${o.advancers} / ${o.decliners} · RSI ${num(o.avgRsi, 1)}</dd>
+          <dt>${esc(o.benchmark.ticker)} 3M</dt><dd class="${signCls(o.benchmark.return63)}">${pct(o.benchmark.return63)}</dd>
+          <dt>Leaders</dt><dd>${strongest.map((s) => `${esc(s.sector)} <span class="${signCls(s.relativeStrength)}">${pct(s.relativeStrength)}</span>`).join(' · ') || '—'}</dd>
+        </dl>`
+      : '<div class="empty">Market overview unavailable.</div>'}
+    </div>
   </section>`;
 }
 
@@ -359,17 +475,20 @@ function flashFigure(el, value) {
 function updateDashboardKpis(s, hist) {
   const text = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
   const clsText = (id, value, cls) => { const el = document.getElementById(id); if (el) { el.textContent = value; el.className = cls; } };
+  const totalCost = s.holdings.reduce((a, h) => a + (h.avgCost || 0) * (h.shares || 0), 0);
+  const openPct = totalCost > 0 ? s.unrealizedPnl / totalCost : null;
   text('kpiEquity', usd(s.totalEquity));
-  clsText('kpiReturn', pct(s.totalReturn, 2), `sub ${signCls(s.totalReturn)}`);
+  clsText('kpiReturn', `${pct(s.totalReturn, 2)} vs ${usd(s.initialCash)}`, `sub ${signCls(s.totalReturn)}`);
   text('kpiAvailable', usd(s.availableCash));
   text('kpiReserved', `${usd(s.reservedCash)} reserved`);
   text('kpiMarketValue', usd(s.marketValue));
   text('kpiPositions', `${s.holdings.length} position${s.holdings.length === 1 ? '' : 's'}${s.unpricedHoldings ? ` · ${s.unpricedHoldings} NO_DATA` : ''}`);
   clsText('kpiUnrealized', usd(s.unrealizedPnl), `value ${signCls(s.unrealizedPnl)}`);
+  clsText('kpiUnrealizedPct', openPct != null ? `${pct(openPct, 2)} on cost` : 'No open basis', `sub ${signCls(openPct)}`);
   clsText('kpiRealized', usd(s.realizedPnl), `value ${signCls(s.realizedPnl)}`);
-  text('kpiQuoteLine', `Prices: ${quoteSummary(s)} · equity history: ${hist.length} point(s)`);
+  text('kpiQuoteLine', `${s.horizonYears}y book · ${quoteSummary(s)} · ${hist.length} equity pt(s)`);
   text('performanceNotice', s.performance.summary);
-  // After the text updates, since clsText resets class names.
+  updateHeaderDesk(s, null);
   for (const [id, v] of [['kpiEquity', s.totalEquity], ['kpiMarketValue', s.marketValue], ['kpiUnrealized', s.unrealizedPnl], ['kpiAvailable', s.availableCash]]) {
     const el = document.getElementById(id);
     if (el) flashFigure(el, Math.round(v * 100));
@@ -381,14 +500,36 @@ const equityColors = (equity, initial) => equity < initial
   ? { borderColor: css('--neg'), backgroundColor: css('--sell-bg'), pointBackgroundColor: css('--neg'), pointBorderColor: css('--neg') }
   : { borderColor: css('--accent'), backgroundColor: css('--accent-soft'), pointBackgroundColor: css('--accent'), pointBorderColor: css('--accent') };
 
+function drawdownSeries(hist) {
+  let peak = 0;
+  return hist.map((p) => {
+    if (p.equity > peak) peak = p.equity;
+    return peak > 0 ? ((p.equity - peak) / peak) * 100 : 0;
+  });
+}
+
 function updateDashboardCharts(s, hist) {
   const eq = state.dash?.equityChart;
   if (eq) {
     const label = equityLabelFor(hist);
+    const mode = state.dash?.equityMode || 'curve';
     eq.data.labels = hist.map((p) => label(p.at));
-    eq.data.datasets[0].data = hist.map((p) => p.equity);
-    eq.data.datasets[1].data = hist.map(() => s.initialCash);
-    Object.assign(eq.data.datasets[0], equityColors(s.totalEquity, s.initialCash));
+    if (mode === 'dd') {
+      eq.data.datasets[0].label = 'Drawdown %';
+      eq.data.datasets[0].data = drawdownSeries(hist);
+      eq.data.datasets[0].borderColor = css('--neg');
+      eq.data.datasets[0].backgroundColor = css('--sell-bg');
+      eq.data.datasets[1].data = hist.map(() => 0);
+      eq.data.datasets[1].label = 'Peak (0%)';
+      eq.options.plugins.tooltip.callbacks.label = (c) => `${c.dataset.label}: ${Number(c.parsed.y).toFixed(2)}%`;
+    } else {
+      eq.data.datasets[0].label = 'Equity';
+      eq.data.datasets[0].data = hist.map((p) => p.equity);
+      Object.assign(eq.data.datasets[0], equityColors(s.totalEquity, s.initialCash));
+      eq.data.datasets[1].data = hist.map(() => s.initialCash);
+      eq.data.datasets[1].label = 'Initial';
+      eq.options.plugins.tooltip.callbacks.label = (c) => `${c.dataset.label}: ${usd(c.parsed.y)}`;
+    }
     eq.update('none');
   }
   const alloc = state.dash?.allocChart;
@@ -409,70 +550,197 @@ views.dashboard = async () => {
     api(`/portfolios/${state.portfolioId}?announce=1`),
     api(`/portfolios/${state.portfolioId}/orders`),
     api(`/portfolios/${state.portfolioId}/history?limit=300`),
-    api('/market/live?limit=6').catch(() => ({ enabled: false, quotes: [] })),
+    api('/market/live?limit=8').catch(() => ({ enabled: false, quotes: [] })),
     api(`/portfolios/${state.portfolioId}/risk`).catch(() => null),
     api('/market/overview').catch(() => null),
   ]);
   const dataLine = quoteSummary(s);
-  main.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap">
-      <div>
-        <h1>${esc(s.name)}</h1>
-        <p class="lede" style="margin-bottom:8px">A ${s.horizonYears}-year plan that started with ${usd(s.initialCash)}. Its value is your cash plus each holding at its latest price.</p>
-        <p class="note" style="margin:0 0 20px" id="kpiQuoteLine">Prices: ${esc(dataLine)} · equity history: ${hist.length} point(s)</p>
-      </div>
-      <button class="small ghost" id="dashRefresh">Refresh</button>
-    </div>
-    <div class="grid kpis">
-      <div class="kpi"><div class="label">Total equity</div><div class="value" id="kpiEquity">${usd(s.totalEquity)}</div><div class="sub ${signCls(s.totalReturn)}" id="kpiReturn">${pct(s.totalReturn, 2)}</div></div>
-      <div class="kpi"><div class="label">Available cash</div><div class="value" id="kpiAvailable">${usd(s.availableCash)}</div><div class="sub" id="kpiReserved">${usd(s.reservedCash)} reserved</div></div>
-      <div class="kpi"><div class="label">Market value</div><div class="value" id="kpiMarketValue">${usd(s.marketValue)}</div><div class="sub" id="kpiPositions">${s.holdings.length} position${s.holdings.length === 1 ? '' : 's'}${s.unpricedHoldings ? ` · ${s.unpricedHoldings} NO_DATA` : ''}</div></div>
-      <div class="kpi"><div class="label">Unrealized P&amp;L</div><div class="value ${signCls(s.unrealizedPnl)}" id="kpiUnrealized">${usd(s.unrealizedPnl)}</div></div>
-      <div class="kpi"><div class="label">Realized P&amp;L</div><div class="value ${signCls(s.realizedPnl)}" id="kpiRealized">${usd(s.realizedPnl)}</div></div>
-    </div>
-    <section class="card live-card" style="margin-bottom:16px">
-      <div class="live-head">
-        <h2 style="margin:0"><span class="live-dot"></span> ${live.source === 'yahoo-live' ? 'External market quotes' : live.practice ? 'Practice market' : 'Live simulated market'}</h2>
-        <span class="muted mono" id="liveUpdated">initializing…</span>
-      </div>
-      <p class="note" style="margin:6px 0 12px">${live.source === 'yahoo-live'
-        ? 'Yahoo snapshots refresh at most once per minute per ticker. Free quotes may be delayed. CLOSED means the displayed price is from the last regular session; its timestamp is shown below.'
-        : live.practice
-          ? 'Prices are random, like a real market: each stock moves with its own historical volatility, the whole market drifts with its mood, and surprise news can jump a price. Nobody knows the next move, so trades can win or lose. Historical daily bars and backtests are unchanged.'
-          : 'Quotes move with simulated market noise and order flow. Historical daily bars remain unchanged.'}</p>
-      <p id="liveMood" class="mood-line" hidden></p>
-      <div class="movers" id="liveMovers"></div>
-      <div id="liveNews" hidden></div>
-    </section>
-    <section class="card" style="margin-bottom:16px"><h2>Portfolio performance update</h2>
-      <p id="performanceNotice" role="status" aria-live="polite">${esc(s.performance.summary)}</p>
-      <p class="note">Updates while Dashboard is open. Winners and losers use unrealized gain or loss since purchase; overall performance includes realized gains and losses.</p>
-    </section>
-    <div class="grid two" style="margin-bottom:16px">
-      ${dashboardRiskCard(portfolioRisk)}
-      ${dashboardRegimeCard(overview)}
-    </div>
-    <section class="card" style="margin-bottom:16px">
-      <h2>Equity since inception</h2>
-      <div class="chart-box short" style="height:220px"><canvas id="equityChart"></canvas></div>
-      ${hist.length > 1 ? '' : '<p class="note">One point so far — the line starts moving after the next market tick or trade.</p>'}
-    </section>
-    <div class="grid split">
-      <section class="card">
-        <h2>Holdings</h2>
-        <div id="holdingsBox">${holdingsSection(s.holdings)}</div>
-      </section>
-      <section class="card">
-        <h2>Allocation</h2>
-        <div class="chart-box"><canvas id="allocChart"></canvas></div>
-      </section>
-    </div>
-    <section class="card" style="margin-top:16px">
-      <h2>Recent orders</h2>
-      <div id="recentOrders">${ordersTable(orders.slice(0, 10), false)}</div>
-    </section>`;
+  const totalCost = s.holdings.reduce((a, h) => a + (h.avgCost || 0) * (h.shares || 0), 0);
+  const openPct = totalCost > 0 ? s.unrealizedPnl / totalCost : null;
+  let orderTab = orders.some((o) => ['PENDING', 'BASKETED'].includes(o.status)) ? 'working' : 'all';
 
-  state.dash = { equityChart: null, allocChart: null };
+  const renderDashOrders = (list) => {
+    const working = list.filter((o) => ['PENDING', 'BASKETED'].includes(o.status));
+    const shown = orderTab === 'working' ? working : list.slice(0, 12);
+    const wBadge = $('#dashWorkingCount');
+    const aBadge = $('#dashAllCount');
+    if (wBadge) wBadge.textContent = String(working.length);
+    if (aBadge) aBadge.textContent = String(list.length);
+    const box = $('#recentOrders');
+    if (!box) return;
+    box.innerHTML = shown.length
+      ? ordersTable(shown, true)
+      : `<div class="empty">${orderTab === 'working' ? 'No working orders. All orders are settled or cancelled.' : 'No orders placed yet.'}</div>`;
+    box.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => busy(b, async () => {
+      await api(`/orders/${b.dataset.cancel}/cancel`, { method: 'POST' });
+      toast(`Order #${b.dataset.cancel} cancelled`);
+      const freshOrders = await api(`/portfolios/${state.portfolioId}/orders`);
+      state.dash.latestOrders = freshOrders;
+      renderDashOrders(freshOrders);
+    })));
+  };
+
+  main.innerHTML = `
+    <div class="page-bar">
+      <div class="page-bar-left">
+        <h1>${esc(s.name)}</h1>
+        <p class="subline" id="kpiQuoteLine">${s.horizonYears}y book · ${esc(dataLine)} · ${hist.length} equity pt(s)</p>
+      </div>
+      <div class="page-bar-actions">
+        <button type="button" class="small ghost sync-btn" id="dashSyncToggle" title="Pause or resume 5s live updates">● Live 5s</button>
+        <a href="#trade"><button type="button" class="small">+ New order</button></a>
+        <a href="#research"><button type="button" class="small ghost">Research</button></a>
+        <button type="button" class="small ghost" id="dashRefresh">Refresh</button>
+      </div>
+    </div>
+
+    <div class="grid kpis">
+      <div class="kpi primary"><div class="label">Net liquidation</div><div class="value" id="kpiEquity">${usd(s.totalEquity)}</div><div class="sub ${signCls(s.totalReturn)}" id="kpiReturn">${pct(s.totalReturn, 2)} vs ${usd(s.initialCash)}</div></div>
+      <div class="kpi"><div class="label">Buying power</div><div class="value" id="kpiAvailable">${usd(s.availableCash)}</div><div class="sub" id="kpiReserved">${usd(s.reservedCash)} reserved</div></div>
+      <div class="kpi"><div class="label">Invested value</div><div class="value" id="kpiMarketValue">${usd(s.marketValue)}</div><div class="sub" id="kpiPositions">${s.holdings.length} position${s.holdings.length === 1 ? '' : 's'}${s.unpricedHoldings ? ` · ${s.unpricedHoldings} NO_DATA` : ''}</div></div>
+      <div class="kpi"><div class="label">Unrealized P&amp;L</div><div class="value ${signCls(s.unrealizedPnl)}" id="kpiUnrealized">${usd(s.unrealizedPnl)}</div><div class="sub ${signCls(openPct)}" id="kpiUnrealizedPct">${openPct != null ? `${pct(openPct, 2)} on cost` : 'No open basis'}</div></div>
+      <div class="kpi"><div class="label">Realized P&amp;L</div><div class="value ${signCls(s.realizedPnl)}" id="kpiRealized">${usd(s.realizedPnl)}</div><div class="sub">Closed trades</div></div>
+    </div>
+
+    <div class="cockpit-grid">
+      <div class="cockpit-col">
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title"><span class="live-dot"></span> ${live.source === 'yahoo-live' ? 'Watchlist' : live.practice ? 'Practice Market' : 'Watchlist'}</span>
+            <div class="panel-tools">
+              <span class="muted mono" id="liveUpdated" style="font-size:10.5px">sync…</span>
+              <div class="tabs" role="tablist">
+                <button type="button" class="tab-btn active" id="dashTabWatch" data-watchtab="watch">Quotes</button>
+                <button type="button" class="tab-btn" id="dashTabTape" data-watchtab="tape" ${live.practice ? '' : 'hidden'}>Tape</button>
+              </div>
+            </div>
+          </div>
+          <div id="dashWatchPane">
+            <div id="liveMovers"></div>
+          </div>
+          <div id="dashTapePane" class="panel-body" hidden>
+            <p id="liveMood" class="mood-line" hidden></p>
+            <div id="liveNews"></div>
+          </div>
+        </section>
+
+        ${state.newsEnabled ? `
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">News Pulse</span>
+            <span class="panel-tools"><a href="#news" style="font-size:11px;font-weight:600">Desk →</a></span>
+          </div>
+          <div class="panel-body" id="dashNewsPulse">${skeletonLines(4)}</div>
+        </section>` : ''}
+
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Auto-Traders <span class="pill" id="dashBotsState">…</span></span>
+            <span class="panel-tools"><a href="#baskets" style="font-size:11px;font-weight:600">Desk →</a></span>
+          </div>
+          <div id="dashBotsBox">${skeletonLines(3)}</div>
+        </section>
+      </div>
+
+      <div class="cockpit-col">
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Equity Curve</span>
+            <div class="panel-tools">
+              <span class="muted mono" style="font-size:11px">Start ${usd(s.initialCash)}</span>
+              <div class="tabs" role="tablist">
+                <button type="button" class="tab-btn active" data-eqmode="curve">Curve</button>
+                <button type="button" class="tab-btn" data-eqmode="dd">Drawdown %</button>
+              </div>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="chart-box" style="height:225px"><canvas id="equityChart"></canvas></div>
+          </div>
+          <div class="notice-bar">
+            <span id="performanceNotice" role="status" aria-live="polite">${esc(s.performance.summary)}</span>
+            <span class="muted" style="font-size:10.5px">5s live mark</span>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Positions Blotter <span class="pill" id="posCountPill">${s.holdings.length}</span></span>
+            <span class="panel-tools"><a href="#trade" style="font-size:11px;font-weight:600">Open ticket →</a></span>
+          </div>
+          <div id="holdingsBox">${holdingsSection(s.holdings, s.totalEquity)}</div>
+        </section>
+      </div>
+
+      <div class="cockpit-col cockpit-right">
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Orders Blotter</span>
+            <div class="panel-tools">
+              <div class="tabs" role="tablist">
+                <button type="button" class="tab-btn ${orderTab === 'working' ? 'active' : ''}" data-ordtab="working">Working (<span id="dashWorkingCount">0</span>)</button>
+                <button type="button" class="tab-btn ${orderTab === 'all' ? 'active' : ''}" data-ordtab="all">All (<span id="dashAllCount">0</span>)</button>
+              </div>
+              <a href="#baskets" style="font-size:11px;font-weight:600">Baskets →</a>
+            </div>
+          </div>
+          <div id="recentOrders"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Capital Allocation</span>
+            <span class="panel-tools muted mono" style="font-size:11px">${s.holdings.length} pos + cash</span>
+          </div>
+          <div class="panel-body">
+            <div class="chart-box" style="height:175px"><canvas id="allocChart"></canvas></div>
+          </div>
+        </section>
+
+        ${dashboardRiskRegimePanel(portfolioRisk, overview)}
+      </div>
+    </div>`;
+
+  state.dash = { equityChart: null, allocChart: null, latestSummary: s, latestOrders: orders, latestHist: hist, equityMode: 'curve', livePaused: false };
+  updateHeaderDesk(s, live);
+  const wireHoldings = () => {
+    const hb = $('#holdingsBox');
+    if (!hb) return;
+    wireSymbolLinks(hb);
+    hb.querySelectorAll('th[data-sort]').forEach((th) => th.addEventListener('click', () => {
+      const col = th.dataset.sort;
+      const cur = state.posSort || { col: 'value', dir: -1 };
+      state.posSort = { col, dir: cur.col === col ? -cur.dir : -1 };
+      const sum = state.dash?.latestSummary;
+      if (sum) {
+        hb.innerHTML = holdingsSection(sum.holdings, sum.totalEquity);
+        wireHoldings();
+      }
+    }));
+  };
+  wireHoldings();
+  renderDashOrders(orders);
+
+  main.querySelectorAll('[data-eqmode]').forEach((btn) => btn.addEventListener('click', () => {
+    if (!state.dash) return;
+    state.dash.equityMode = btn.dataset.eqmode;
+    main.querySelectorAll('[data-eqmode]').forEach((x) => x.classList.toggle('active', x === btn));
+    updateDashboardCharts(state.dash.latestSummary, state.dash.latestHist);
+  }));
+  main.querySelectorAll('[data-ordtab]').forEach((btn) => btn.addEventListener('click', () => {
+    orderTab = btn.dataset.ordtab;
+    main.querySelectorAll('[data-ordtab]').forEach((x) => x.classList.toggle('active', x === btn));
+    renderDashOrders(state.dash?.latestOrders || []);
+  }));
+  main.querySelectorAll('[data-watchtab]').forEach((btn) => btn.addEventListener('click', () => {
+    const showTape = btn.dataset.watchtab === 'tape';
+    main.querySelectorAll('[data-watchtab]').forEach((x) => x.classList.toggle('active', x === btn));
+    const wp = $('#dashWatchPane');
+    const tp = $('#dashTapePane');
+    if (wp) wp.hidden = showTape;
+    if (tp) tp.hidden = !showTape;
+  }));
+
   const canvas = $('#allocChart');
   if (canvas) {
     const palette = seriesPalette();
@@ -481,7 +749,7 @@ views.dashboard = async () => {
     state.dash.allocChart = chart(canvas, {
       type: 'doughnut',
       data: { labels, datasets: [{ data, backgroundColor: [css('--ink-3'), ...labels.slice(1).map((_, i) => palette[i % palette.length])], borderColor: css('--surface'), borderWidth: 2 }] },
-      options: { responsive: true, maintainAspectRatio: false, animation: false, plugins: { legend: { position: 'right', labels: { color: css('--ink-2'), boxWidth: 12 } }, tooltip: { callbacks: { label: (c) => `${c.label}: ${usd(c.parsed)}` } } } },
+      options: { responsive: true, maintainAspectRatio: false, animation: false, cutout: '62%', plugins: { legend: { position: 'right', labels: { color: css('--ink-2'), boxWidth: 10, font: { size: 11 } } }, tooltip: { callbacks: { label: (c) => `${c.label}: ${usd(c.parsed)}` } } } },
     });
   }
 
@@ -493,8 +761,8 @@ views.dashboard = async () => {
       data: {
         labels: hist.map((p) => label(p.at)),
         datasets: [
-          { label: 'Equity', data: hist.map((p) => p.equity), ...equityColors(s.totalEquity, s.initialCash), borderWidth: 2, pointRadius: 2, tension: 0.25, fill: true },
-          { label: 'Initial cash', data: hist.map(() => s.initialCash), borderColor: css('--ink-3'), borderDash: [5, 4], borderWidth: 1, pointRadius: 0 },
+          { label: 'Equity', data: hist.map((p) => p.equity), ...equityColors(s.totalEquity, s.initialCash), borderWidth: 2, pointRadius: hist.length < 30 ? 2 : 0, tension: 0.2, fill: true },
+          { label: 'Initial', data: hist.map(() => s.initialCash), borderColor: css('--ink-3'), borderDash: [4, 4], borderWidth: 1, pointRadius: 0 },
         ],
       },
       options: baseChartOptions({
@@ -502,44 +770,116 @@ views.dashboard = async () => {
           x: { ticks: { color: css('--ink-3'), maxTicksLimit: 6, maxRotation: 0 }, grid: { display: false } },
           y: { ticks: { color: css('--ink-3') }, grid: { color: css('--line') } },
         },
-        plugins: { legend: { labels: { color: css('--ink-3'), boxWidth: 12 } }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${usd(c.parsed.y)}` } } },
+        plugins: { legend: { labels: { color: css('--ink-3'), boxWidth: 10 } }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${usd(c.parsed.y)}` } } },
       }),
     });
   }
 
   renderMovers(live);
+  if (state.newsEnabled && $('#dashNewsPulse')) {
+    (async () => {
+      try {
+        const res = s.holdings.length
+          ? await api(`/portfolios/${state.portfolioId}/news`)
+          : await api('/news/market');
+        const box = $('#dashNewsPulse');
+        if (!box) return;
+        const items = res.items || [];
+        if (!items.length) {
+          box.innerHTML = `<div class="muted" style="font-size:12px">${res.reason ? esc(res.reason) : 'No recent headlines.'}</div>`;
+          return;
+        }
+        const sent = res.analysis?.sentiment || { label: 'NEUTRAL', score: 0 };
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <span>${pill(sent.label)} <span class="mono ${signCls(sent.score)}" style="font-size:12px;margin-left:4px">${sent.score >= 0 ? '+' : ''}${Number(sent.score || 0).toFixed(2)}</span></span>
+            <span class="muted" style="font-size:11px">${items.length} headline(s)</span>
+          </div>
+          <ul class="news-list">${items.slice(0, 3).map((it) => `
+            <li class="sent-${esc(it.sentiment?.label || 'NEUTRAL')}">
+              <a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" style="font-size:12.5px">${it.ticker ? `<span class="mono">[${esc(it.ticker)}]</span> ` : ''}${esc(it.title)}</a>
+              <div class="muted" style="font-size:11px">${esc(it.publisher || hostOf(it.url))}${it.publishedAt ? ' · ' + esc(String(it.publishedAt).slice(0, 10)) : ''}</div>
+            </li>`).join('')}</ul>`;
+      } catch {
+        const box = $('#dashNewsPulse');
+        if (box) box.innerHTML = '<div class="muted" style="font-size:12px">News pulse unavailable.</div>';
+      }
+    })();
+  }
+
+  const refreshDashBots = async () => {
+    try {
+      const bData = await api('/bots');
+      const box = $('#dashBotsBox');
+      const st = $('#dashBotsState');
+      if (st) {
+        st.textContent = bData.enabled ? 'ON' : 'OFF';
+        st.className = `pill ${bData.enabled ? 'OK' : 'NEUTRAL'}`;
+      }
+      if (!box) return;
+      box.innerHTML = `<div class="watch-list">${bData.bots.slice(0, 6).map((b) => `
+        <div class="watch-row" style="grid-template-columns:minmax(0,1fr) auto auto">
+          <div class="watch-sym">
+            <strong style="font-size:11.5px">${esc(b.name)}</strong>
+            <span class="name">${esc(b.strategyName)}${b.lastAction ? ' · ' + esc(b.lastAction.text.split(' (')[0]) : ''}</span>
+          </div>
+          <div class="watch-px" style="font-size:11.5px">${usd(b.equity)}</div>
+          <div class="watch-chg ${signCls(b.totalReturn)}">${pct(b.totalReturn, 2)}</div>
+        </div>`).join('')}</div>`;
+    } catch {
+      const box = $('#dashBotsBox');
+      if (box) box.innerHTML = '<div class="muted" style="padding:10px;font-size:11.5px">Auto-traders unavailable.</div>';
+    }
+  };
+  refreshDashBots();
+
   let lastNotice = s.performance.summary;
   let lastNoticeAt = Date.now();
   $('#dashRefresh').addEventListener('click', () => render());
+  const syncBtn = $('#dashSyncToggle');
+  if (syncBtn) {
+    syncBtn.addEventListener('click', () => {
+      if (!state.dash) return;
+      state.dash.livePaused = !state.dash.livePaused;
+      syncBtn.classList.toggle('paused', state.dash.livePaused);
+      syncBtn.textContent = state.dash.livePaused ? '❚❚ Paused' : '● Live 5s';
+    });
+  }
 
-  // Live mark-to-market: update KPIs, holdings, charts and movers in place every 5 seconds
-  // without rebuilding the view (so charts and scroll position survive).
+  // Live mark-to-market: update KPIs, holdings, charts and movers in place every 5 seconds.
   async function liveTick() {
-    if (!state.dash) return;
+    if (!state.dash || state.dash.livePaused) return;
     if (location.hash && location.hash !== '#dashboard') return;
     try {
       const [next, nextHist, nextLive, nextOrders] = await Promise.all([
         api(`/portfolios/${state.portfolioId}`),
         api(`/portfolios/${state.portfolioId}/history?limit=300`),
-        api('/market/live?limit=6'),
+        api('/market/live?limit=8'),
         api(`/portfolios/${state.portfolioId}/orders`),
       ]);
-      if (!state.dash) return; // navigated away while the request was in flight
+      if (!state.dash) return;
+      state.dash.latestSummary = next;
+      state.dash.latestOrders = nextOrders;
+      state.dash.latestHist = nextHist;
       updateDashboardKpis(next, nextHist);
       if (next.performance.summary !== lastNotice && Date.now() - lastNoticeAt >= 60_000) {
         toast(next.performance.summary);
         lastNotice = next.performance.summary;
         lastNoticeAt = Date.now();
       }
-      // Rebuild the whole section so a first fill replaces the "No positions yet" message.
       const box = $('#holdingsBox');
-      if (box) box.innerHTML = holdingsSection(next.holdings);
-      const recent = $('#recentOrders');
-      if (recent) recent.innerHTML = ordersTable(nextOrders.slice(0, 10), false);
+      if (box) {
+        box.innerHTML = holdingsSection(next.holdings, next.totalEquity);
+        wireHoldings();
+      }
+      const posPill = $('#posCountPill');
+      if (posPill) posPill.textContent = String(next.holdings.length);
+      renderDashOrders(nextOrders);
       updateDashboardCharts(next, nextHist);
       renderMovers(nextLive);
+      refreshDashBots();
     } catch {
-      // A transient failure should not break the page; the next tick retries.
+      // Transient tick errors retry on the next 5s interval.
     }
   }
   state.timers.push(setInterval(liveTick, 5000));
@@ -591,33 +931,50 @@ views.suggestions = async () => {
   const p = currentPortfolio();
   const inv = currentInvestor();
   main.innerHTML = `
-    <h1>Stock suggestions</h1>
-    <p class="lede">Ranks ${'~'}40 large-cap stocks by the best strategy's consistent, risk-adjusted backtest over every ${p.horizon_years}-year window in 20 years of history, penalised by worst drawdown for ${inv.risk_tolerance} risk tolerance, then diversifies with a per-sector cap.</p>
-    <form class="inline" id="sugForm">
-      <label class="field">How many<input name="n" type="number" min="5" max="40" value="20" /></label>
-      <button>Generate suggestions</button>
-    </form>
-    <div id="sugOut" style="margin-top:16px"><div class="empty">The first run downloads and caches price history for each stock, which can take ~30 seconds.</div></div>`;
-  $('#sugForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const n = new FormData(e.target).get('n');
-    busy(e.submitter, async () => {
+    <div class="page-bar">
+      <div class="page-bar-left">
+        <h1>Screener &amp; Suggestions</h1>
+        <p class="subline">Diversified ${p.horizon_years}y backtest ranking across ~40 large-caps for ${inv.risk_tolerance} risk tolerance.</p>
+      </div>
+      <div class="page-bar-actions">
+        <form class="inline" id="sugForm">
+          <label class="field">Count<input name="n" type="number" min="5" max="40" value="20" style="width:74px" /></label>
+          <button id="sugBtn">Refresh ranking</button>
+        </form>
+      </div>
+    </div>
+    <div id="sugOut"><section class="panel"><div class="panel-body">${skeletonLines(6)}</div></section></div>`;
+
+  const runSug = (btn) => {
+    const n = new FormData($('#sugForm')).get('n') || 20;
+    return busy(btn, async () => {
       const r = await api(`/portfolios/${state.portfolioId}/suggestions?n=${n}`);
-      $('#sugOut').innerHTML = `<section class="card"><div class="table-wrap tight"><table>
+      if (!$('#sugOut')) return;
+      $('#sugOut').innerHTML = `<section class="panel"><div class="table-wrap tight"><table>
         <thead><tr><th>#</th><th>Stock</th><th>Sector</th><th>Best strategy</th><th>Check</th><th class="num">Median return</th><th class="num">Worst window</th><th class="num">Worst DD</th><th class="num">Score</th><th>Signal now</th><th class="num col-narrow">Last</th><th></th></tr></thead>
         <tbody>${r.suggestions.map((s) => `<tr>
           <td class="mono">${s.rank}</td>
-          <td><strong>${esc(s.ticker)}</strong><div class="muted" style="font-size:11px;white-space:normal;max-width:170px">${esc(s.companyName)}</div></td>
+          <td><span class="sym-link" data-jump-research="${esc(s.ticker)}">${esc(s.ticker)}</span><div class="muted" style="font-size:10.5px;white-space:normal;max-width:170px">${esc(s.companyName)}</div></td>
           <td class="muted">${esc(s.sector)}</td>
           <td>${esc(s.strategyName)}</td><td class="mono">${s.frequency}</td>
           <td class="num ${signCls(s.medianReturn)}">${pct(s.medianReturn)}</td><td class="num ${signCls(s.worstReturn)}">${pct(s.worstReturn)}</td>
           <td class="num neg">${pct(s.worstDrawdown)}</td><td class="num">${num(s.score)}</td><td>${pill(s.currentSignal)}</td><td class="num col-narrow">${usd(s.lastPrice)}</td>
-          <td><button class="small ghost" data-advise="${esc(s.ticker)}">Advice</button> <button class="small" data-trade="${esc(s.ticker)}">Trade</button></td>
+          <td class="num"><span class="row-acts"><button type="button" class="xs ghost" data-advise="${esc(s.ticker)}">Advice</button> <button type="button" class="xs" data-trade="${esc(s.ticker)}">Trade</button></span></td>
         </tr>`).join('')}</tbody></table></div>
-        <p class="note">Sector cap ${r.sectorCap} per sector · ${r.costBps} bps execution cost per side · ${r.suggestions[0]?.windowCount ?? 0} historical windows per stock · ${r.suggestions.some((s) => s.source === 'synthetic') ? 'Some stocks use SYNTHETIC data (provider unreachable).' : 'Data source: Yahoo Finance daily bars.'} Simulated comparison, not a prediction.</p></section>`;
+        <div class="blotter-foot">
+          <span>Sector cap ${r.sectorCap} · ${r.costBps} bps/side · ${r.suggestions[0]?.windowCount ?? 0} windows/stock</span>
+          <span>${r.suggestions.some((s) => s.source === 'synthetic') ? 'Some SYNTHETIC bars' : 'Source: Yahoo Finance daily bars'}</span>
+        </div></section>`;
       wireJump();
+      wireSymbolLinks($('#sugOut'));
     });
+  };
+
+  $('#sugForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    runSug(e.submitter || $('#sugBtn'));
   });
+  await runSug($('#sugBtn'));
 };
 
 function wireJump() {
@@ -634,8 +991,12 @@ views.strategy = async () => {
   const includeCosts = state.backtestCostsEnabled ?? config.costBps > 0;
   const costBps = state.backtestCostBps ?? (config.costBps || 10);
   main.innerHTML = `
-    <h1>Strategy advisor</h1>
-    <p class="lede">Tests eleven trading rules, each checked daily, weekly or monthly (31 combinations), on every past period as long as your horizon, then recommends the one that best fits your risk tolerance. Signals trade at the next day's open, so no test peeks ahead. <a href="#simulation">Historical simulation</a> adds position sizing, stops and a trade ledger.</p>
+    <div class="page-bar">
+      <div class="page-bar-left">
+        <h1>Strategy Advisor</h1>
+        <p class="subline">Walk-forward comparison of 31 rule/cadence combinations on next-open execution. <a href="#simulation">Open replay sim →</a></p>
+      </div>
+    </div>
     <form class="inline" id="stratForm">
       <label class="field">Ticker<input name="ticker" value="${esc(ticker)}" required style="width:110px;text-transform:uppercase" /></label>
       <label class="field">Horizon
@@ -733,9 +1094,12 @@ function renderStrategy(rec, ch) {
     </section>
     ${state.newsEnabled ? `
     <section class="card" style="margin-top:16px">
-      <h2>News context</h2>
-      <p class="note" style="margin:0 0 10px">Recent headlines from a search API. Context only — headlines never affect quotes, fills or backtest scores.</p>
-      <div id="newsBody" class="muted"><span class="spinner"></span>Loading headlines…</div>
+      <div class="news-head">
+        <h2>News &amp; sentiment context</h2>
+        <button type="button" class="small ghost" id="strategyNewsRefresh">Refresh news</button>
+      </div>
+      <p class="note" style="margin:0 0 10px">Recent headlines gathered from configured feeds and scored locally. Context only — headlines never affect quotes, fills or backtest scores.</p>
+      <div id="newsBody" class="muted"><span class="spinner"></span>Gathering &amp; analyzing headlines…</div>
     </section>` : ''}
     <section class="card" style="margin-top:16px">
       <h2>All rule sets and schedules, ranked</h2>
@@ -797,10 +1161,14 @@ function renderStrategy(rec, ch) {
   });
 
   loadNews(rec.ticker);
+  const refreshBtn = $('#strategyNewsRefresh');
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', () => busy(refreshBtn, () => loadNews(rec.ticker, { force: true })));
+  }
 }
 
 // Headlines are fetched after the page renders, so a slow search API never delays the
-// strategy analysis. Without a key the card is not rendered at all.
+// strategy analysis.
 const hostOf = (url) => {
   try {
     return new URL(url).hostname.replace(/^www\./, '');
@@ -809,28 +1177,89 @@ const hostOf = (url) => {
   }
 };
 
-async function loadNews(ticker) {
-  if (!$('#newsBody')) return;
-  try {
-    const n = await api(`/stocks/${encodeURIComponent(ticker)}/news`);
-    const el = $('#newsBody');
-    if (!el) return; // navigated away while the request was in flight
-    if (!n.items?.length) {
-      el.className = 'muted';
-      el.textContent = n.reason ? `Headlines unavailable (${n.reason}).` : 'No recent headlines.';
-      return;
-    }
-    el.className = '';
-    el.innerHTML = `<ul class="news-list">${n.items.map((it) => `<li>
-      <a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">${esc(it.title)}</a>
-      <div class="muted" style="font-size:12px">${esc(hostOf(it.url))}${it.publishedAt ? ' · ' + esc(String(it.publishedAt).slice(0, 10)) : ''}</div>
+function newsSentimentBar(s) {
+  const total = (s?.bullish ?? 0) + (s?.bearish ?? 0) + (s?.neutral ?? 0);
+  if (!total) return '';
+  const bPct = ((s.bullish / total) * 100).toFixed(1);
+  const nPct = ((s.neutral / total) * 100).toFixed(1);
+  const rPct = ((s.bearish / total) * 100).toFixed(1);
+  return `
+    <div class="sentiment-bar" role="img" aria-label="${s.bullish} bullish, ${s.neutral} neutral, ${s.bearish} bearish">
+      <div class="seg-pos" style="width:${bPct}%"></div>
+      <div class="seg-neu" style="width:${nPct}%"></div>
+      <div class="seg-neg" style="width:${rPct}%"></div>
+    </div>
+    <div class="sentiment-legend">
+      <span class="pos">Bullish: <strong>${s.bullish}</strong></span>
+      <span class="muted">Neutral: <strong>${s.neutral}</strong></span>
+      <span class="neg">Bearish: <strong>${s.bearish}</strong></span>
+    </div>`;
+}
+
+function renderNewsItemsList(items, { showTicker = false } = {}) {
+  return `<ul class="news-list">${items.map((it) => {
+    const sent = it.sentiment || { label: 'NEUTRAL', score: 0, signals: [] };
+    const topics = (it.topics || []).map((t) => `<span class="topic-chip">${esc(t.replace(/_/g, ' '))}</span>`).join('');
+    const signals = (sent.signals || []).slice(0, 4).map((sig) =>
+      `<span class="signal-chip ${esc(sig.polarity)}">${sig.polarity === 'positive' ? '+' : '−'}${esc(sig.term)}</span>`,
+    ).join('');
+    const pub = it.publisher || hostOf(it.url) || 'Source';
+    const dt = it.publishedAt ? String(it.publishedAt).slice(0, 10) : '';
+    return `<li class="sent-${esc(sent.label)}">
+      <div class="news-item-head">
+        <a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">${showTicker && it.ticker ? `<span class="mono">[${esc(it.ticker)}]</span> ` : ''}${esc(it.title)}</a>
+        <div class="news-badges">
+          ${pill(sent.label)}
+          <span class="mono muted" style="font-size:12px">${sent.score >= 0 ? '+' : ''}${Number(sent.score || 0).toFixed(2)}</span>
+        </div>
+      </div>
+      <div class="news-meta-row muted">
+        <span>${esc(pub)}${dt ? ' · ' + esc(dt) : ''}${it.provider ? ' · ' + esc(it.provider) : ''}</span>
+        ${topics}
+        ${signals}
+      </div>
       ${it.snippet ? `<p>${esc(it.snippet)}</p>` : ''}
-    </li>`).join('')}</ul>`;
+    </li>`;
+  }).join('')}</ul>`;
+}
+
+function renderNewsAnalysisBlock(n, { showTicker = false } = {}) {
+  if (!n.items?.length) {
+    return `<div class="empty">${n.reason ? `Headlines unavailable (${esc(n.reason)}).` : 'No recent headlines found.'}</div>`;
+  }
+  const a = n.analysis;
+  const s = a?.sentiment || { label: 'NEUTRAL', score: 0, bullish: 0, bearish: 0, neutral: 0 };
+  const themeChips = (a?.themes || []).slice(0, 5)
+    .map((t) => `<span class="topic-chip">${esc(t.topic.replace(/_/g, ' '))} (${t.count})</span>`)
+    .join(' ');
+  return `
+    <div class="news-summary-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div>${pill(s.label)} <strong class="mono" style="margin-left:6px">${s.score >= 0 ? '+' : ''}${Number(s.score || 0).toFixed(2)}</strong>
+          <span class="muted" style="font-size:13px;margin-left:8px">${a?.totalItems ?? n.items.length} headline(s)${n.cached ? ' · cached' : ''}${n.providers?.length ? ' · ' + esc(n.providers.join(', ')) : ''}</span>
+        </div>
+        <div class="news-badges">${themeChips}</div>
+      </div>
+      ${a?.summary ? `<p style="margin:8px 0 0;font-size:14px">${esc(a.summary)}</p>` : ''}
+      ${newsSentimentBar(s)}
+    </div>
+    ${renderNewsItemsList(n.items, { showTicker })}`;
+}
+
+async function loadNews(ticker, { force = false, targetId = 'newsBody' } = {}) {
+  const el = document.getElementById(targetId);
+  if (!el) return;
+  try {
+    const n = await api(`/stocks/${encodeURIComponent(ticker)}/news${force ? '?force=1' : ''}`);
+    const cur = document.getElementById(targetId);
+    if (!cur) return; // navigated away while the request was in flight
+    cur.className = '';
+    cur.innerHTML = renderNewsAnalysisBlock(n);
   } catch (err) {
-    const el = $('#newsBody');
-    if (el) {
-      el.className = 'muted';
-      el.textContent = `Headlines unavailable (${err.message}).`;
+    const cur = document.getElementById(targetId);
+    if (cur) {
+      cur.className = 'muted';
+      cur.textContent = `Headlines unavailable (${err.message}).`;
     }
   }
 }
@@ -1052,6 +1481,18 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
         </section>`;
 
   $('#researchOut').innerHTML = `
+    <div class="symbol-banner">
+      <div class="symbol-banner-left">
+        <span class="symbol-banner-ticker">${esc(a.ticker)}</span>
+        <span style="font-weight:600">${esc(a.companyName ?? '')}</span>
+        <span class="topic-chip">${esc(a.sector ?? 'Unknown')}</span>
+        <span class="muted" style="font-size:12px">${a.bars} bars · ${esc(a.source ?? 'cached')} · as of ${esc(a.asOf ?? '—')}</span>
+      </div>
+      <div class="symbol-banner-right">
+        <div class="research-quote">${usd(q.price)} <span class="${signCls(q.changePct)}">${pct(q.changePct, 2)}</span> ${sourceBadge}</div>
+        <button type="button" class="small" data-jump-trade="${esc(a.ticker)}">Trade ${esc(a.ticker)}</button>
+      </div>
+    </div>
     <div class="grid kpis research-kpis">
       <div class="kpi"><div class="label">Composite</div><div class="value ${signCls(c.score)}">${c.score.toFixed(0)}</div><div class="sub">${esc(c.label)} · ${esc(c.setup)}</div></div>
       <div class="kpi"><div class="label">RSI 14</div><div class="value">${num(a.indicators.rsi14, 1)}</div><div class="sub">${a.indicators.rsi14 == null ? '—' : a.indicators.rsi14 < 30 ? 'oversold' : a.indicators.rsi14 > 70 ? 'overbought' : 'neutral'}</div></div>
@@ -1062,32 +1503,40 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
       <div class="kpi"><div class="label">Daily VaR 95%</div><div class="value">${pct(a.risk.var95)}</div><div class="sub">CVaR ${pct(a.risk.cvar95)}</div></div>
       <div class="kpi"><div class="label">52-week range</div><div class="value" style="font-size:15px">${usd(a.indicators.low52w)} – ${usd(a.indicators.high52w)}</div><div class="sub">${pct(a.levels.pctFromHigh52w)} from high</div></div>
     </div>
-    <div class="grid split">
+    <div class="terminal-grid">
       <div class="stack">
-        <section class="card">
-          <div class="research-head">
-            <div>
-              <h2 style="margin:0">${esc(a.ticker)} · ${esc(a.companyName ?? '')}</h2>
-              <p class="note" style="margin:2px 0 0">${esc(a.sector ?? 'Unknown')} · ${a.bars} bars · ${esc(a.historyFrom)} → ${esc(a.historyTo)} · source ${esc(a.source ?? 'cached')} · as of ${esc(a.asOf ?? '—')}</p>
-            </div>
-            <div class="research-quote">${usd(q.price)} <span class="${signCls(q.changePct)}">${pct(q.changePct, 2)}</span> ${sourceBadge}</div>
-          </div>
-          <div class="score-row">
-            <div class="score-big ${signCls(c.score)}">${c.score.toFixed(0)}</div>
-            <div class="score-meta">
-              <div>${pill(c.label)} <span class="muted">·</span> <strong>${esc(c.setup)}</strong></div>
-              <div class="confidence-label muted">Component agreement ${(c.confidence * 100).toFixed(0)}%</div>
-              <div class="confidence-track"><div class="confidence-fill" style="width:${(c.confidence * 100).toFixed(0)}%"></div></div>
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">${esc(a.ticker)} Price &amp; Trader Overlays</span>
+            <div class="panel-tools">
+              <span class="muted mono" style="font-size:11px">${esc(a.historyFrom)} → ${esc(a.historyTo)}</span>
+              <div class="tabs" id="researchIntervalTabs" role="tablist">
+                ${['DAILY', 'WEEKLY', 'MONTHLY'].map((iv) => `<button type="button" class="tab-btn ${iv === state.chartInterval ? 'active' : ''}" data-rinterval="${iv}">${iv[0]}</button>`).join('')}
+              </div>
             </div>
           </div>
-          <div class="score-track-wrap">
-            <div class="score-track"><div class="score-zero"></div><div class="score-marker" style="left:${scoreLeft}%"></div></div>
-            <div class="score-scale muted"><span>−100</span><span>0</span><span>+100</span></div>
+          <div class="panel-body">
+            <div class="chart-box" style="height:280px"><canvas id="researchPriceChart"></canvas></div>
+            <div class="grid two" style="margin-top:10px">
+              <div class="chart-box short"><canvas id="researchRsiChart"></canvas></div>
+              <div class="chart-box short"><canvas id="researchMacdChart"></canvas></div>
+              <div class="chart-box short"><canvas id="researchStochChart"></canvas></div>
+              <div class="chart-box short"><canvas id="researchObvChart"></canvas></div>
+              <div class="chart-box short"><canvas id="researchAdxChart"></canvas></div>
+            </div>
           </div>
-          <p class="note" style="margin-bottom:0">Composite score blends trend, momentum, mean reversion and volume. It describes the current setup; it is not a forecast.</p>
         </section>
         <div class="grid two">
-          <section class="card"><h2>Score components</h2><div class="components">${components}</div></section>
+          <section class="card"><h2>Multi-timeframe view</h2>
+            <p class="note" style="margin-top:0">Trend alignment: <strong>${esc(alignment)}</strong>.</p>
+            <div class="table-wrap"><table><thead><tr><th>Timeframe</th><th>Trend</th><th class="num">RSI</th><th class="num">MACD hist</th><th class="num">Bars</th></tr></thead><tbody>${mtfRows}</tbody></table></div>
+          </section>
+          <section class="card"><h2>Simple signals</h2>
+            <div class="signal-grid">${Object.entries(a.signals.simple).map(([k, s]) => `<div><span class="muted">${esc(k)}</span> ${pill(s)}</div>`).join('')}</div>
+            <h2 style="margin-top:12px">Data quality</h2>${caveats}
+          </section>
+        </div>
+        <div class="grid two">
           <section class="card"><h2>Indicators</h2>
             <dl class="facts tight-facts">
               ${metric('SMA 21 / 51', `${usd(a.indicators.sma21)} / ${usd(a.indicators.sma51)} · ${a.indicators.sma21 == null || a.indicators.sma51 == null ? '—' : a.indicators.sma21 > a.indicators.sma51 ? 'short-term uptrend' : 'short-term downtrend'}`)}
@@ -1109,60 +1558,88 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
               ${metric('OBV slope', num(a.indicators.obvSlope, 0))}
             </dl>
           </section>
+          <section class="card"><h2>Relative to ${esc(a.relative.bench)}</h2>${relativeRows}</section>
         </div>
-        <div class="grid two">
-          <section class="card"><h2>Levels and position sizing</h2>
-            <dl class="facts tight-facts">
-              ${metric('Support', levelRows(a.levels.support))}
-              ${metric('Resistance', levelRows(a.levels.resistance))}
-              ${metric('ATR stop (2 × ATR)', usd(a.levels.atrStop))}
-              ${metric('Risk per share', usd(a.levels.riskPerShare))}
-              ${metric('Reward-to-risk', num(a.levels.rewardRisk))}
-              ${metric('Risk per trade', pct(a.levels.riskPerTradePct))}
-              ${metric('Suggested shares', a.levels.suggestedShares == null ? '—' : a.levels.suggestedShares.toLocaleString('en-US'))}
-            </dl>
-            <p class="note">${a.levels.suggestedShares == null ? 'Select a portfolio to size a position against its current equity.' : `Sized from ${usd(a.levels.equity)} equity and the ATR-based stop.`} Reward-to-risk uses the nearest resistance.</p>
-          </section>
-          <section class="card"><h2>Stock risk</h2>
-            <dl class="facts tight-facts">
-              ${metric('20-day volatility', pct(a.risk.vol20))}
-              ${metric('1-year volatility', pct(a.risk.vol252))}
-              ${metric('1-year max drawdown', pct(a.risk.maxDrawdown1y))}
-              ${metric('Daily VaR 95%', pct(a.risk.var95))}
-              ${metric('Daily CVaR 95%', pct(a.risk.cvar95))}
-              ${metric('From 52-week high', pct(a.levels.pctFromHigh52w))}
-              ${metric('From 52-week low', pct(a.levels.pctFromLow52w))}
-            </dl>
-            <p class="note">Positive VaR and CVaR figures are loss fractions; drawdown is shown as a negative return.</p>
-          </section>
-        </div>
-        <section class="card"><h2>Relative to ${esc(a.relative.bench)}</h2>${relativeRows}</section>
+        ${state.newsEnabled ? `
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">News &amp; Sentiment Context</span>
+            <div class="panel-tools">
+              <a href="#news" style="font-size:11.5px;font-weight:600">Full news desk →</a>
+              <button type="button" class="small ghost" id="researchNewsRefresh">Refresh news</button>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div id="researchNewsBody">${skeletonLines(4)}</div>
+          </div>
+        </section>` : ''}
+      </div>
+      <div class="stack">
+        <section class="card">
+          <div class="research-head">
+            <div>
+              <h2 style="margin:0">Composite Setup</h2>
+              <p class="note" style="margin:2px 0 0">${esc(c.setup)}</p>
+            </div>
+            <div>${pill(c.label)}</div>
+          </div>
+          <div class="score-row">
+            <div class="score-big ${signCls(c.score)}">${c.score.toFixed(0)}</div>
+            <div class="score-meta">
+              <div class="confidence-label muted">Agreement ${(c.confidence * 100).toFixed(0)}%</div>
+              <div class="confidence-track"><div class="confidence-fill" style="width:${(c.confidence * 100).toFixed(0)}%"></div></div>
+            </div>
+          </div>
+          <div class="score-track-wrap">
+            <div class="score-track"><div class="score-zero"></div><div class="score-marker" style="left:${scoreLeft}%"></div></div>
+            <div class="score-scale muted"><span>−100</span><span>0</span><span>+100</span></div>
+          </div>
+        </section>
+        <section class="card"><h2>Score components</h2><div class="components">${components}</div></section>
+        <section class="card"><h2>Levels &amp; position sizing</h2>
+          ${(() => {
+            const sup = a.levels.support?.[0];
+            const res = a.levels.resistance?.[0];
+            const px = q.price;
+            if (sup != null && res != null && res > sup && px != null) {
+              const pctPos = Math.max(0, Math.min(100, ((px - sup) / (res - sup)) * 100));
+              const stopPct = a.levels.atrStop != null ? Math.max(0, Math.min(100, ((a.levels.atrStop - sup) / (res - sup)) * 100)) : null;
+              return `<div class="ladder-wrap">
+                <div class="ladder-labels"><span>Sup ${usd(sup)}</span><span>Last ${usd(px)}</span><span>Res ${usd(res)}</span></div>
+                <div class="ladder-track">
+                  ${stopPct != null ? `<div class="ladder-stop" style="left:${stopPct.toFixed(1)}%" title="ATR Stop ${usd(a.levels.atrStop)}"></div>` : ''}
+                  <div class="ladder-marker" style="left:${pctPos.toFixed(1)}%" title="Last ${usd(px)}"></div>
+                </div>
+              </div>`;
+            }
+            return '';
+          })()}
+          <dl class="facts tight-facts">
+            ${metric('Support', levelRows(a.levels.support))}
+            ${metric('Resistance', levelRows(a.levels.resistance))}
+            ${metric('ATR stop (2 × ATR)', usd(a.levels.atrStop))}
+            ${metric('Risk per share', usd(a.levels.riskPerShare))}
+            ${metric('Reward-to-risk', num(a.levels.rewardRisk))}
+            ${metric('Risk per trade', pct(a.levels.riskPerTradePct))}
+            ${metric('Suggested shares', a.levels.suggestedShares == null ? '—' : a.levels.suggestedShares.toLocaleString('en-US'))}
+          </dl>
+          <p class="note">${a.levels.suggestedShares == null ? 'Select a portfolio to size a position against equity.' : `Sized from ${usd(a.levels.equity)} equity and ATR stop.`}</p>
+        </section>
+        <section class="card"><h2>Stock risk</h2>
+          <dl class="facts tight-facts">
+            ${metric('20-day volatility', pct(a.risk.vol20))}
+            ${metric('1-year volatility', pct(a.risk.vol252))}
+            ${metric('1-year max drawdown', pct(a.risk.maxDrawdown1y))}
+            ${metric('Daily VaR 95%', pct(a.risk.var95))}
+            ${metric('Daily CVaR 95%', pct(a.risk.cvar95))}
+            ${metric('From 52-week high', pct(a.levels.pctFromHigh52w))}
+            ${metric('From 52-week low', pct(a.levels.pctFromLow52w))}
+          </dl>
+        </section>
+        <div>${briefPlaceholder('loading', 'Analytics ready. Grounded brief loading…')}</div>
         ${portfolioRiskCard}
         ${sectorStressPanel(sectorScenario)}
       </div>
-      <div>${briefPlaceholder('loading', 'Analytics are ready. The grounded brief loads separately.')}</div>
-    </div>
-    <section class="card" style="margin-top:16px">
-      <h2>${esc(a.ticker)} price with trader overlays</h2>
-      <div class="chart-box"><canvas id="researchPriceChart"></canvas></div>
-      <div class="grid two" style="margin-top:12px">
-        <div class="chart-box short"><canvas id="researchRsiChart"></canvas></div>
-        <div class="chart-box short"><canvas id="researchMacdChart"></canvas></div>
-        <div class="chart-box short"><canvas id="researchStochChart"></canvas></div>
-        <div class="chart-box short"><canvas id="researchObvChart"></canvas></div>
-        <div class="chart-box short"><canvas id="researchAdxChart"></canvas></div>
-      </div>
-    </section>
-    <div class="grid two" style="margin-top:16px">
-      <section class="card"><h2>Multi-timeframe view</h2>
-        <p class="note" style="margin-top:0">Trend alignment: <strong>${esc(alignment)}</strong>.</p>
-        <div class="table-wrap"><table><thead><tr><th>Timeframe</th><th>Trend</th><th class="num">RSI</th><th class="num">MACD hist</th><th class="num">Bars</th></tr></thead><tbody>${mtfRows}</tbody></table></div>
-        <p class="note">Resampled from the same daily history. Weekly and monthly views use fewer bars, so long averages may still be warming up.</p>
-      </section>
-      <section class="card"><h2>Simple signals</h2>
-        <div class="signal-grid">${Object.entries(a.signals.simple).map(([k, s]) => `<div><span class="muted">${esc(k)}</span> ${pill(s)}</div>`).join('')}</div>
-        <h2 style="margin-top:16px">Data quality</h2>${caveats}
-      </section>
     </div>`;
 
   const ds = (label, data, color, extra = {}) => ({ label, data, borderColor: color, backgroundColor: color, pointRadius: 0, borderWidth: 1.5, spanGaps: true, ...extra });
@@ -1211,6 +1688,19 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
     options: baseChartOptions(),
   });
   wireSectorStress(params.portfolioId);
+  wireSymbolLinks($('#researchOut'));
+  main.querySelectorAll('[data-rinterval]').forEach((btn) => btn.addEventListener('click', () => busy(btn, async () => {
+    state.chartInterval = btn.dataset.rinterval;
+    const nextChart = await api(`/stocks/${encodeURIComponent(a.ticker)}/chart?years=${chartYears()}&interval=${state.chartInterval}`);
+    renderResearch(a, nextChart, params, portfolioRisk, sectorScenario);
+    const panel = $('#briefPanel');
+    if (panel) loadBrief(a, params);
+  })));
+  if (state.newsEnabled) {
+    loadNews(a.ticker, { targetId: 'researchNewsBody' });
+    const ref = $('#researchNewsRefresh');
+    if (ref) ref.addEventListener('click', () => busy(ref, () => loadNews(a.ticker, { force: true, targetId: 'researchNewsBody' })));
+  }
 }
 
 views.research = async () => {
@@ -1219,8 +1709,12 @@ views.research = async () => {
   const ticker = state.prefill?.ticker || state.researchTicker || 'AAPL';
   state.prefill = null;
   main.innerHTML = `
-    <h1>Research</h1>
-    <p class="lede">What a trader checks before buying one stock: trend, momentum, risk and how it compares with the market. The app calculates every number; the written summary only describes those numbers and never places or changes an order.</p>
+    <div class="page-bar">
+      <div class="page-bar-left">
+        <h1>Research Terminal</h1>
+        <p class="subline">Multi-timeframe trend, momentum, risk sizing, grounded analyst brief, and news sentiment.</p>
+      </div>
+    </div>
     <form class="inline" id="researchForm">
       <label class="field">Ticker<input name="ticker" value="${esc(ticker)}" required style="width:110px;text-transform:uppercase" /></label>
       <label class="field">Horizon
@@ -1301,8 +1795,8 @@ function tickerSuggest(input, list, onPick, onExact, { actions = false } = {}) {
         <li id="${list.id}-opt${i}" role="option" aria-selected="false" data-i="${i}">
           <span class="ac-ticker">${mark(it.ticker, needle)}</span>
           <span class="ac-name">${mark(it.name || '', needle)}</span>
-          <span class="ac-tag">${it.inUniverse ? 'Universe' : esc(it.type === 'ETF' ? 'ETF' : it.exchange || it.sector || '')}${actions
-            ? `<span class="ac-acts"><button type="button" class="small ghost" tabindex="-1" data-act="research">Analyze</button><button type="button" class="small" tabindex="-1" data-act="trade">Trade</button></span>`
+          <span class="ac-tag"><span class="ac-badge">${it.inUniverse ? 'UNIVERSE' : esc(it.type === 'ETF' ? 'ETF' : it.exchange || it.sector || 'US')}</span>${actions
+            ? `<span class="ac-acts"><button type="button" class="xs ghost" tabindex="-1" data-act="research">Analyze</button><button type="button" class="xs" tabindex="-1" data-act="trade">Trade</button></span>`
             : ''}</span>
         </li>`).join('') + (note ? `<li class="ac-empty">${esc(note)}</li>` : '');
     }
@@ -1362,17 +1856,26 @@ views.trade = async () => {
   const pre = state.prefill || {};
   state.prefill = null;
   main.innerHTML = `
-    <h1>Trade</h1>
-    <p class="lede">Buy or sell with simulated money; nothing is sent to a real broker. Market orders trade at the current price, limit orders wait for your price, and stop orders trade once the price crosses your stop. Add a stop-loss to a buy to sell automatically if the price falls.</p>
-    <div class="grid two">
-      <section class="card">
-        <h2>New order</h2>
+    <div class="page-bar">
+      <div class="page-bar-left">
+        <h1>Trade Ticket</h1>
+        <p class="subline">Paper order entry with live quote check, buying-power preview, and attached stop-loss.</p>
+      </div>
+    </div>
+    <div class="trade-grid">
+      <section class="panel">
+        <div class="panel-head"><span class="panel-title">Account &amp; Positions</span></div>
+        <div class="panel-body" id="fundsBox"><span class="spinner"></span></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><span class="panel-title">Order Entry</span></div>
+        <div class="panel-body">
         <form id="orderForm" class="stack" style="gap:12px">
           <div class="inline" style="display:flex;gap:10px;flex-wrap:wrap">
             <div class="field ac">
               <label for="tickerInput">Ticker</label>
               <input id="tickerInput" name="ticker" value="${esc(pre.ticker ?? '')}" required autocomplete="off" spellcheck="false"
-                placeholder="AAPL or Apple" style="width:150px;text-transform:uppercase"
+                placeholder="AAPL or Apple" style="width:140px;text-transform:uppercase"
                 role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="tickerList" />
               <ul id="tickerList" class="ac-list" role="listbox" aria-label="Matching stocks" hidden></ul>
             </div>
@@ -1389,6 +1892,10 @@ views.trade = async () => {
                 <input id="qtyInput" name="quantity" type="number" min="1" step="1" value="10" required inputmode="numeric" />
                 <button type="button" data-step="1" aria-label="One share more">+</button>
               </div>
+              <div class="qty-chips" role="group" aria-label="Quick share quantities">
+                ${[1, 5, 10, 25, 100].map((n) => `<button type="button" class="xs ghost" data-qty="${n}">${n}</button>`).join('')}
+                <button type="button" class="xs ghost" id="qtyMaxBtn">Max</button>
+              </div>
             </div>
           </div>
           <div class="inline" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
@@ -1399,13 +1906,13 @@ views.trade = async () => {
                 <input type="radio" id="typeStop" name="type" value="STOP" /><label for="typeStop" title="Trade at the market once the price crosses your stop">Stop</label>
               </div>
             </div>
-            <label class="field" id="limitField" hidden>Limit price<input name="limitPrice" type="number" min="0.01" step="0.01" style="width:120px" /></label>
-            <label class="field" id="stopField" hidden>Stop price<input name="stopPrice" type="number" min="0.01" step="0.01" style="width:120px" /></label>
+            <label class="field" id="limitField" hidden>Limit price<input name="limitPrice" type="number" min="0.01" step="0.01" style="width:115px" /></label>
+            <label class="field" id="stopField" hidden>Stop price<input name="stopPrice" type="number" min="0.01" step="0.01" style="width:115px" /></label>
           </div>
           <div id="stopLossRow" class="stop-loss">
             <label class="check"><input type="checkbox" name="useStopLoss" /> Add a stop-loss</label>
             <div class="stop-loss-inputs" id="stopLossInputs" hidden>
-              <label class="field">Sell if price falls to<input name="stopLossPrice" type="number" min="0.01" step="0.01" style="width:120px" /></label>
+              <label class="field">Sell if price falls to<input name="stopLossPrice" type="number" min="0.01" step="0.01" style="width:115px" /></label>
               <div class="sl-presets" role="group" aria-label="Stop-loss distance">
                 ${[3, 5, 10].map((p) => `<button type="button" class="small ghost" data-sl="${p}">−${p}%</button>`).join('')}
               </div>
@@ -1416,19 +1923,16 @@ views.trade = async () => {
           <div id="orderPreview" class="order-preview" hidden></div>
           <div><button id="placeBtn" class="big buy">Place order</button></div>
         </form>
+        </div>
       </section>
-      <section class="card">
-        <h2>Portfolio funds</h2>
-        <div id="fundsBox"><span class="spinner"></span></div>
+      <section class="panel trade-blotter">
+        <div class="panel-head">
+          <span class="panel-title">Order Blotter</span>
+          <div class="panel-tools"><button class="small ghost" id="cycleBtn">Run trading cycle now</button></div>
+        </div>
+        <div id="ordersBox"></div>
       </section>
-    </div>
-    <section class="card" style="margin-top:16px">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <h2 style="margin:0">Orders</h2>
-        <button class="small ghost" id="cycleBtn">Run trading cycle now</button>
-      </div>
-      <div id="ordersBox"></div>
-    </section>`;
+    </div>`;
 
   const form = $('#orderForm');
   let quoteTimer;
@@ -1471,17 +1975,21 @@ views.trade = async () => {
     if (!t || !qty || !px || t !== quoted) { box.hidden = true; return; }
     const amount = px * qty;
     let right = '';
+    const eqTotal = fundsNow?.totalEquity || 0;
     if (side === 'BUY' && fundsNow) {
       const left = fundsNow.availableCash - amount;
+      const curH = holdingsNow.find((x) => x.ticker === t);
+      const projVal = (curH?.marketValue || 0) + amount;
+      const projWt = eqTotal > 0 ? ` · Pos ${((projVal / eqTotal) * 100).toFixed(1)}%` : '';
       right = left < 0
         ? `<span class="warn">Needs ${usd(amount)}; only ${usd(fundsNow.availableCash)} available</span>`
-        : `<span class="muted">Leaves ${usd(left)} available</span>`;
+        : `<span class="muted">Leaves ${usd(left)} available${projWt}</span>`;
     } else if (side === 'SELL') {
       const h = holdingsNow.find((x) => x.ticker === t);
       const free = h ? h.shares - h.reservedShares : 0;
       right = free < qty
         ? `<span class="warn">You have ${free} free share${free === 1 ? '' : 's'} of ${esc(t)}</span>`
-        : `<span class="muted">${h ? `${usd((px - h.avgCost) * qty)} vs. your average cost` : ''}</span>`;
+        : `<span class="muted">${h ? `${usd((px - h.avgCost) * qty)} vs. avg cost` : ''}</span>`;
     }
     const verb = side === 'BUY' ? 'Estimated cost' : 'Estimated proceeds';
     const basis = type === 'MARKET' ? 'at the current price' : type === 'LIMIT' ? 'at your limit' : 'at your stop';
@@ -1532,6 +2040,29 @@ views.trade = async () => {
     renderStopHint();
     renderPreview();
   }));
+  form.querySelectorAll('[data-qty]').forEach((b) => b.addEventListener('click', () => {
+    form.quantity.value = Number(b.dataset.qty);
+    renderStopHint();
+    renderPreview();
+  }));
+  $('#qtyMaxBtn').addEventListener('click', () => {
+    const t = form.ticker.value.trim().toUpperCase();
+    if (form.side.value === 'SELL') {
+      const h = holdingsNow.find((x) => x.ticker === t);
+      const free = h ? Math.max(1, h.shares - h.reservedShares) : 1;
+      form.quantity.value = free;
+    } else if (fundsNow && lastPrice > 0) {
+      const px = form.type.value === 'LIMIT' && Number(form.limitPrice.value) > 0
+        ? Number(form.limitPrice.value)
+        : form.type.value === 'STOP' && Number(form.stopPrice.value) > 0
+          ? Number(form.stopPrice.value)
+          : lastPrice;
+      const maxSh = Math.max(1, Math.floor(fundsNow.availableCash / px));
+      form.quantity.value = maxSh;
+    }
+    renderStopHint();
+    renderPreview();
+  });
   $('#stopLossRow').addEventListener('click', (e) => {
     const b = e.target.closest('[data-sl]');
     if (!b || !entryPrice()) return;
@@ -1610,10 +2141,17 @@ views.trade = async () => {
     fundsNow = s;
     renderPreview();
     $('#fundsBox').innerHTML = `<dl class="facts">
-      <dt>Cash</dt><dd>${usd(s.cash)}</dd><dt>Reserved for open buys</dt><dd>${usd(s.reservedCash)}</dd>
+      <dt>Net equity</dt><dd>${usd(s.totalEquity)}</dd>
+      <dt>Cash</dt><dd>${usd(s.cash)}</dd>
+      <dt>Reserved</dt><dd>${usd(s.reservedCash)}</dd>
       <dt>Available</dt><dd><strong>${usd(s.availableCash)}</strong></dd>
-      ${s.holdings.map((h) => `<dt>${esc(h.ticker)}</dt><dd>${h.shares} sh${h.reservedShares ? ` (${h.reservedShares} reserved)` : ''}</dd>`).join('')}
-    </dl>`;
+    </dl>
+    ${s.holdings.length ? `<div style="margin-top:10px"><div class="muted" style="font-size:11px;font-weight:600;text-transform:uppercase">Click holding to load</div><div class="pos-chips">${s.holdings.map((h) => `<button type="button" class="pos-chip" data-pick-ticker="${esc(h.ticker)}"><strong>${esc(h.ticker)}</strong> <span>${h.shares} sh</span></button>`).join('')}</div></div>` : '<p class="note">No open holdings yet.</p>'}`;
+    $('#fundsBox').querySelectorAll('[data-pick-ticker]').forEach((btn) => btn.addEventListener('click', () => {
+      form.ticker.value = btn.dataset.pickTicker;
+      clearTimeout(quoteTimer);
+      showQuote();
+    }));
     $('#ordersBox').innerHTML = ordersTable(orders, true);
     main.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => busy(b, async () => {
       await api(`/orders/${b.dataset.cancel}/cancel`, { method: 'POST' });
@@ -1628,8 +2166,12 @@ views.trade = async () => {
 views.hedge = async () => {
   if (needPortfolio()) return;
   main.innerHTML = `
-    <h1>Coupled investment (hedge)</h1>
-    <p class="lede">Finds long-only weights that minimise the historical variance of a group of stocks (UC-6). No short selling: every weight is ≥ 0 and weights sum to 100%. All legs execute together or none do.</p>
+    <div class="page-bar">
+      <div class="page-bar-left">
+        <h1>Portfolio Hedge</h1>
+        <p class="subline">Long-only minimum-variance leg optimizer; all legs execute atomically.</p>
+      </div>
+    </div>
     <div class="grid two">
       <section class="card">
         <h2>1 · Pick legs</h2>
@@ -1713,29 +2255,83 @@ views.hedge = async () => {
 
 views.baskets = async () => {
   main.innerHTML = `
-    <h1>Basket trades</h1>
-    <p class="lede">MARKET orders from different investors for the same ticker and side are pooled until the cutoff, then filled together at one shared quote (UC-7). A basket with only one investor at cutoff is processed individually.</p>
-    <div style="margin-bottom:12px"><button class="ghost" id="cycleBtn">Run trading cycle now</button></div>
+    <div class="page-bar">
+      <div class="page-bar-left">
+        <h1>Baskets &amp; Auto-Traders</h1>
+        <p class="subline">Six algorithmic desk bots generating realistic orders, limit depth, and pooled market baskets (UC-7).</p>
+      </div>
+      <div class="page-bar-actions">
+        <button class="small ghost" id="botsToggleBtn">Auto-Traders: …</button>
+        <button class="small" id="botsStepBtn">Run bot round</button>
+        <button class="small ghost" id="cycleBtn">Close basket window</button>
+      </div>
+    </div>
+    <section class="panel" style="margin-bottom:10px">
+      <div class="panel-head">
+        <span class="panel-title">Algorithmic Auto-Traders Desk</span>
+        <span class="panel-tools muted mono" id="botsMeta" style="font-size:11px">loading…</span>
+      </div>
+      <div id="botsTableBox">${skeletonLines(4)}</div>
+    </section>
     <div id="basketList"></div>`;
+
+  const renderBots = (bData) => {
+    const tBtn = $('#botsToggleBtn');
+    if (tBtn) {
+      tBtn.textContent = bData.enabled ? '● Auto-Traders ON' : '○ Auto-Traders OFF';
+      tBtn.className = `small ${bData.enabled ? 'buy' : 'ghost'}`;
+    }
+    const meta = $('#botsMeta');
+    if (meta) meta.textContent = `${bData.bots.length} desks · cadence every ${bData.everyCycles} engine cycles`;
+    const box = $('#botsTableBox');
+    if (!box) return;
+    box.innerHTML = `<div class="table-wrap tight"><table>
+      <thead><tr><th>Desk</th><th>Algorithm</th><th>Order Type</th><th>Risk</th><th class="num">Equity</th><th class="num">Return</th><th class="num">Pos</th><th class="num">Working</th><th>Last Action</th></tr></thead>
+      <tbody>${bData.bots.map((b) => `<tr>
+        <td><strong>${esc(b.name)}</strong><div class="muted" style="font-size:10.5px">${esc(b.portfolioName)}</div></td>
+        <td><span class="topic-chip">${esc(b.strategyName)}</span></td>
+        <td class="mono">${esc(b.orderType)}</td>
+        <td>${pill(b.riskTolerance === 'HIGH' ? 'BEARISH' : b.riskTolerance === 'LOW' ? 'OK' : 'NEUTRAL')}</td>
+        <td class="num">${usd(b.equity)}</td>
+        <td class="num ${signCls(b.totalReturn)}">${pct(b.totalReturn, 2)}</td>
+        <td class="num">${b.positions}</td>
+        <td class="num">${b.openOrders}</td>
+        <td class="muted" style="white-space:normal;max-width:260px">${b.lastAction ? `${esc(b.lastAction.text)} · ${pill(b.lastAction.status)}` : 'Monitoring signals'}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>`;
+  };
+
+  $('#botsToggleBtn').addEventListener('click', (e) => busy(e.target, async () => {
+    const r = await api('/bots/toggle', { method: 'POST' });
+    renderBots(r);
+    toast(r.enabled ? 'Auto-traders enabled' : 'Auto-traders paused');
+  }));
+  $('#botsStepBtn').addEventListener('click', (e) => busy(e.target, async () => {
+    const r = await api('/bots/step', { method: 'POST' });
+    renderBots(r);
+    toast(`Bot round: ${r.actions.length} order(s) submitted, ${r.cycle.ordersFilled} filled`);
+    refresh();
+  }));
   $('#cycleBtn').addEventListener('click', (e) => busy(e.target, async () => {
     const r = await api('/engine/cycle?force=1', { method: 'POST' });
     toast(`Cycle: ${r.basketsSubmitted} basket(s) submitted, ${r.ordersFilled} filled`);
     refresh();
   }));
   async function refresh() {
-    const { baskets, windowSec } = await api('/baskets');
+    const [{ baskets, windowSec }, bData] = await Promise.all([api('/baskets'), api('/bots').catch(() => null)]);
+    if (bData) renderBots(bData);
     $('#basketList').innerHTML = baskets.length ? `<div class="stack">${baskets.map((b) => {
       const left = Math.max(0, Math.round((Date.parse(b.windowEnd) - Date.now()) / 1000));
-      return `<section class="card">
-        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
-          <h2 style="margin:0">Basket #${b.basketId} · ${pill(b.side)} ${esc(b.ticker)} · ${b.totalQuantity} sh</h2>
-          <div>${pill(b.status)} ${b.status === 'OPEN' ? `<span class="mono muted">cutoff in ${left}s</span>` : b.fillPrice ? `<span class="mono">@ ${usd(b.fillPrice)}</span>` : ''}</div>
+      return `<section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">Basket #${b.basketId} · ${pill(b.side)} ${esc(b.ticker)} · ${b.totalQuantity} sh</span>
+          <span class="panel-tools">${pill(b.status)} ${b.status === 'OPEN' ? `<span class="mono muted">cutoff in ${left}s</span>` : b.fillPrice ? `<span class="mono">@ ${usd(b.fillPrice)}</span>` : ''}</span>
         </div>
-        ${b.reason ? `<p class="note">${esc(b.reason)}</p>` : ''}
-        <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Order</th><th>Investor</th><th>Portfolio</th><th class="num">Qty</th><th>Status</th><th class="num">Fill</th></tr></thead>
+        ${b.reason ? `<p class="note" style="padding:0 12px">${esc(b.reason)}</p>` : ''}
+        <div class="table-wrap"><table><thead><tr><th>Order</th><th>Investor</th><th>Portfolio</th><th class="num">Qty</th><th>Status</th><th class="num">Fill</th></tr></thead>
         <tbody>${b.members.map((m) => `<tr><td class="mono">#${m.orderId}</td><td>${esc(m.investorName)}</td><td class="mono">#${m.portfolioId}</td><td class="num">${m.quantity}</td><td>${pill(m.status)}</td><td class="num">${m.fillPrice ? usd(m.fillPrice) : '—'}</td></tr>`).join('')}</tbody></table></div>
       </section>`;
-    }).join('')}</div>` : `<div class="empty">No baskets yet. Place MARKET orders for the same ticker from two investors within ${windowSec}s.</div>`;
+    }).join('')}</div>` : `<div class="empty">No baskets yet. Run a bot round or place MARKET orders for the same ticker within ${windowSec}s.</div>`;
   }
   await refresh();
   state.timers.push(setInterval(refresh, 2000));
@@ -1743,8 +2339,13 @@ views.baskets = async () => {
 
 views.simulation = async () => {
   const config = await api('/simulations/strategies');
-  main.innerHTML = `<h1>Historical trading simulation</h1>
-    <p class="lede">Replay a chosen trading algorithm against cached daily OHLC prices. Each run uses an isolated cash account with whole shares, execution costs and protective exits.</p>
+  main.innerHTML = `
+    <div class="page-bar">
+      <div class="page-bar-left">
+        <h1>Replay Simulation</h1>
+        <p class="subline">Isolated cash replay with whole shares, execution costs, and ATR stops.</p>
+      </div>
+    </div>
     <form id="simulationForm" class="stack">
       <div class="inline" style="display:flex;gap:10px;flex-wrap:wrap">
         <label class="field">Ticker<input name="ticker" value="AAPL" required style="width:100px" /></label>
@@ -1818,8 +2419,263 @@ function renderSimulation(r) {
   });
 }
 
+views.news = async () => {
+  const status = await api('/news/status').catch(() => ({ enabled: false, providers: [], cachedItems: 0, cachedTickers: 0 }));
+  const defaultTicker = state.prefill?.ticker || state.researchTicker || 'AAPL';
+  state.prefill = null;
+  const p = currentPortfolio();
+
+  main.innerHTML = `
+    <div class="page-bar">
+      <div class="page-bar-left">
+        <h1>News &amp; Sentiment Desk</h1>
+        <p class="subline">Providers: <strong>${esc((status.providers || []).join(', ') || 'none')}</strong> · Cache: ${status.cachedItems ?? 0} headline(s) across ${status.cachedTickers ?? 0} ticker(s) · Context only</p>
+      </div>
+    </div>
+    <section class="panel" style="margin-bottom:12px">
+      <div class="panel-body">
+      <form class="inline" id="newsControlsForm">
+        <label class="field">Scope
+          <select name="scope" id="newsScope">
+            <option value="stock" selected>Single stock</option>
+            <option value="portfolio"${p ? '' : ' disabled'}>Portfolio holdings${p ? ` (${esc(p.name)})` : ''}</option>
+            <option value="market">Market overview</option>
+            <option value="batch">Multi-ticker batch</option>
+            <option value="feed">Cached feed</option>
+          </select>
+        </label>
+        <div class="field ac" id="newsTickerWrap">
+          <label for="newsTickerInput">Ticker</label>
+          <input id="newsTickerInput" name="ticker" value="${esc(defaultTicker)}" autocomplete="off" spellcheck="false" style="width:120px;text-transform:uppercase"
+            role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="newsTickerList" />
+          <ul id="newsTickerList" class="ac-list" role="listbox" aria-label="Matching stocks" hidden></ul>
+        </div>
+        <label class="field" id="newsBatchWrap" hidden>Tickers (comma-separated)
+          <input name="batch" value="AAPL, MSFT, NVDA, SPY" style="width:240px;text-transform:uppercase" />
+        </label>
+        <label class="field" id="newsQueryWrap">Search query (optional)
+          <input name="q" placeholder="e.g. earnings, guidance" style="width:200px" />
+        </label>
+        <label class="field" id="newsFilterSentWrap" hidden>Sentiment
+          <select name="sentiment">
+            <option value="">All</option>
+            <option value="BULLISH">BULLISH</option>
+            <option value="NEUTRAL">NEUTRAL</option>
+            <option value="BEARISH">BEARISH</option>
+          </select>
+        </label>
+        <label class="check" style="margin-bottom:6px"><input type="checkbox" name="force" /> Force refresh</label>
+        <button id="newsRunBtn">Gather &amp; analyze</button>
+      </form>
+      </div>
+    </section>
+    <div id="newsViewOut"><div class="empty">Select a scope and click Gather &amp; analyze.</div></div>`;
+
+  const form = $('#newsControlsForm');
+  const scopeSel = $('#newsScope');
+  const syncFields = () => {
+    const scVal = scopeSel.value;
+    $('#newsTickerWrap').hidden = scVal !== 'stock';
+    $('#newsBatchWrap').hidden = scVal !== 'batch';
+    $('#newsQueryWrap').hidden = scVal !== 'stock' && scVal !== 'market';
+    $('#newsFilterSentWrap').hidden = scVal !== 'feed';
+  };
+  syncFields();
+  scopeSel.addEventListener('change', syncFields);
+
+  tickerSuggest($('#newsTickerInput'), $('#newsTickerList'), (it) => {
+    $('#newsTickerInput').value = it.ticker;
+  });
+
+  const renderNewsView = (data, scopeMode) => {
+    state.charts.forEach((c) => c.destroy());
+    state.charts = [];
+    const out = $('#newsViewOut');
+    if (!out) return;
+    const items = data.items || [];
+    const a = data.analysis || { totalItems: 0, sentiment: { score: 0, label: 'NEUTRAL', bullish: 0, bearish: 0, neutral: 0, confidence: 0 }, themes: [], sources: [], catalysts: { topBullish: [], topBearish: [] }, summary: 'No headlines.', caveats: [] };
+    const s = a.sentiment;
+    const topTheme = a.themes?.[0]?.topic ? a.themes[0].topic.replace(/_/g, ' ') : '—';
+
+    const byTickerTable = Array.isArray(data.byTicker) && data.byTicker.length ? `
+      <section class="card" style="margin-top:16px">
+        <h2>Holdings news breakdown</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Ticker</th><th class="num">Headlines</th><th>Sentiment</th><th class="num">Score</th><th>Top theme</th><th>Latest headline</th></tr></thead>
+          <tbody>${data.byTicker.map((r) => `<tr>
+            <td class="mono"><strong>${esc(r.ticker)}</strong></td>
+            <td class="num">${r.count}</td>
+            <td>${pill(r.sentimentLabel)}</td>
+            <td class="num ${signCls(r.sentimentScore)}">${r.sentimentScore >= 0 ? '+' : ''}${Number(r.sentimentScore).toFixed(2)}</td>
+            <td>${r.topTopic ? `<span class="topic-chip">${esc(r.topTopic.replace(/_/g, ' '))}</span>` : '—'}</td>
+            <td>${esc(r.latestTitle || '—')}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+      </section>` : '';
+
+    const batchTable = Array.isArray(data.results) && data.results.length ? `
+      <section class="card" style="margin-top:16px">
+        <h2>Batch gathering summary (${data.succeeded}/${data.requested} succeeded)</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Ticker</th><th>Status</th><th class="num">Headlines</th><th>Sentiment</th><th class="num">Score</th><th>Top theme</th></tr></thead>
+          <tbody>${data.results.map((r) => {
+            const rs = r.analysis?.sentiment || { label: 'NEUTRAL', score: 0 };
+            const tt = r.analysis?.themes?.[0]?.topic;
+            return `<tr>
+              <td class="mono"><strong>${esc(r.ticker)}</strong></td>
+              <td>${r.available ? pill('OK') : pill('FAILED')}</td>
+              <td class="num">${r.items?.length ?? 0}</td>
+              <td>${pill(rs.label)}</td>
+              <td class="num ${signCls(rs.score)}">${rs.score >= 0 ? '+' : ''}${Number(rs.score).toFixed(2)}</td>
+              <td>${tt ? `<span class="topic-chip">${esc(tt.replace(/_/g, ' '))}</span>` : '—'}</td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table></div>
+      </section>` : '';
+
+    const catRow = (c) => `<li>
+      <a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${c.ticker ? `<span class="mono">[${esc(c.ticker)}]</span> ` : ''}${esc(c.title)}</a>
+      <span class="mono ${signCls(c.score)}" style="font-size:12px;margin-left:6px">${c.score >= 0 ? '+' : ''}${Number(c.score).toFixed(2)}</span>
+    </li>`;
+
+    out.innerHTML = `
+      <div class="grid kpis" style="margin-bottom:10px">
+        <div class="kpi primary"><div class="label">Overall sentiment</div><div class="value">${pill(s.label)}</div><div class="sub ${signCls(s.score)}">Score ${s.score >= 0 ? '+' : ''}${Number(s.score || 0).toFixed(2)}</div></div>
+        <div class="kpi"><div class="label">Headlines analyzed</div><div class="value">${a.totalItems}</div><div class="sub">${a.sources?.length ?? 0} source(s)</div></div>
+        <div class="kpi"><div class="label">Bullish / Bearish</div><div class="value"><span class="pos">${s.bullish}</span> / <span class="neg">${s.bearish}</span></div><div class="sub">${s.neutral} neutral</div></div>
+        <div class="kpi"><div class="label">Dominant theme</div><div class="value" style="font-size:15px">${esc(topTheme)}</div><div class="sub">Confidence ${(Number(s.confidence || 0) * 100).toFixed(0)}%</div></div>
+        <div class="kpi"><div class="label">Latest coverage</div><div class="value" style="font-size:14px">${esc(a.dateRange?.newest ? a.dateRange.newest.slice(0, 10) : '—')}</div><div class="sub">Context only</div></div>
+      </div>
+      <div class="news-grid">
+        <div class="stack">
+          <section class="panel">
+            <div class="panel-head"><span class="panel-title">Catalyst Themes</span></div>
+            <div class="panel-body">
+              ${a.themes?.length ? '<div class="chart-box short" style="height:185px"><canvas id="newsThemesChart"></canvas></div>' : '<div class="empty">No themes extracted yet.</div>'}
+            </div>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><span class="panel-title">Top Catalysts</span></div>
+            <div class="panel-body">
+              ${(a.catalysts?.topBullish?.length || a.catalysts?.topBearish?.length) ? `
+                ${a.catalysts.topBullish.length ? `<h3 style="font-size:12px;margin:0 0 6px" class="pos">Bullish signals</h3><ul style="margin:0 0 10px;padding-left:16px;font-size:12.5px">${a.catalysts.topBullish.map(catRow).join('')}</ul>` : ''}
+                ${a.catalysts.topBearish.length ? `<h3 style="font-size:12px;margin:0 0 6px" class="neg">Bearish signals</h3><ul style="margin:0;padding-left:16px;font-size:12.5px">${a.catalysts.topBearish.map(catRow).join('')}</ul>` : ''}
+              ` : '<div class="empty">No strong directional catalysts detected.</div>'}
+            </div>
+          </section>
+        </div>
+        <div class="stack">
+          <section class="panel">
+            <div class="panel-head"><span class="panel-title">Analysis Summary</span></div>
+            <div class="panel-body">
+              ${data.reason ? `<p class="note warn-note" style="margin-top:0">Provider notice: ${esc(data.reason)}</p>` : ''}
+              <p style="margin:0 0 8px">${esc(a.summary)}</p>
+              ${newsSentimentBar(s)}
+              ${a.caveats?.length ? `<ul class="caveats" style="margin-top:8px">${a.caveats.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
+            </div>
+          </section>
+          ${byTickerTable}
+          ${batchTable}
+          <section class="panel">
+            <div class="panel-head">
+              <span class="panel-title">Gathered Headlines (${items.length})</span>
+              <div class="panel-tools" id="newsItemFilters">
+                <select id="newsFilterListSent" aria-label="Filter sentiment" style="height:24px;font-size:11.5px">
+                  <option value="">All tones</option><option value="BULLISH">BULLISH</option><option value="NEUTRAL">NEUTRAL</option><option value="BEARISH">BEARISH</option>
+                </select>
+                <select id="newsFilterListTopic" aria-label="Filter theme" style="height:24px;font-size:11.5px">
+                  <option value="">All themes</option>
+                  ${(a.themes || []).map((t) => `<option value="${esc(t.topic)}">${esc(t.topic.replace(/_/g, ' '))}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div class="panel-body" id="newsItemsContainer">${items.length ? renderNewsItemsList(items, { showTicker: scopeMode !== 'stock' }) : '<div class="empty">No headlines returned for this query.</div>'}</div>
+          </section>
+        </div>
+      </div>`;
+
+    if (a.themes?.length && $('#newsThemesChart')) {
+      chart($('#newsThemesChart'), {
+        type: 'bar',
+        data: {
+          labels: a.themes.map((t) => t.topic.replace(/_/g, ' ')),
+          datasets: [{
+            label: 'Headlines',
+            data: a.themes.map((t) => t.count),
+            backgroundColor: a.themes.map((t) => (t.avgSentiment >= 0.15 ? css('--pos') : t.avgSentiment <= -0.15 ? css('--neg') : css('--pen'))),
+          }],
+        },
+        options: baseChartOptions({ indexAxis: 'y', plugins: { legend: { display: false } } }),
+      });
+    }
+
+    const applyFilter = () => {
+      const fSent = $('#newsFilterListSent')?.value || '';
+      const fTopic = $('#newsFilterListTopic')?.value || '';
+      const filtered = items.filter((it) =>
+        (!fSent || it.sentiment?.label === fSent) &&
+        (!fTopic || (it.topics || []).includes(fTopic)));
+      const box = $('#newsItemsContainer');
+      if (box) {
+        box.innerHTML = filtered.length
+          ? renderNewsItemsList(filtered, { showTicker: scopeMode !== 'stock' })
+          : '<div class="empty">No headlines match the selected filters.</div>';
+      }
+    };
+    $('#newsFilterListSent')?.addEventListener('change', applyFilter);
+    $('#newsFilterListTopic')?.addEventListener('change', applyFilter);
+  };
+
+  const run = (btn) => busy(btn, async () => {
+    const f = Object.fromEntries(new FormData(form));
+    const force = form.elements.force.checked;
+    const scVal = f.scope;
+    let data;
+    if (scVal === 'stock') {
+      const t = String(f.ticker || '').trim().toUpperCase();
+      if (!t) throw new Error('Enter a ticker');
+      const qs = new URLSearchParams();
+      if (force) qs.set('force', '1');
+      if (f.q?.trim()) qs.set('q', f.q.trim());
+      data = await api(`/stocks/${encodeURIComponent(t)}/news${qs.toString() ? `?${qs}` : ''}`);
+    } else if (scVal === 'portfolio') {
+      if (!state.portfolioId) throw new Error('Select a portfolio first');
+      data = await api(`/portfolios/${state.portfolioId}/news${force ? '?force=1' : ''}`);
+      if (data.cashOnly) {
+        $('#newsViewOut').innerHTML = '<div class="empty">This portfolio holds only cash. Buy shares or switch to Market / Single stock scope.</div>';
+        return;
+      }
+    } else if (scVal === 'market') {
+      const qs = new URLSearchParams();
+      if (force) qs.set('force', '1');
+      if (f.q?.trim()) qs.set('q', f.q.trim());
+      data = await api(`/news/market${qs.toString() ? `?${qs}` : ''}`);
+    } else if (scVal === 'batch') {
+      const tickers = String(f.batch || '').split(/[\s,;]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
+      if (!tickers.length) throw new Error('Enter one or more tickers');
+      const res = await api('/news/gather', { method: 'POST', body: { tickers, force } });
+      data = { ...res, items: (res.results || []).flatMap((r) => (r.items || []).map((it) => ({ ...it, ticker: r.ticker }))) };
+    } else {
+      const qs = new URLSearchParams({ limit: '50' });
+      if (f.sentiment) qs.set('sentiment', f.sentiment);
+      data = await api(`/news/feed?${qs}`);
+    }
+    renderNewsView(data, scVal);
+  });
+
+  form.addEventListener('submit', (e) => { e.preventDefault(); run(e.submitter || $('#newsRunBtn')); });
+  await run($('#newsRunBtn'));
+};
+
 views.console = async () => {
-  main.innerHTML = `<h1>Server console</h1><p class="lede">Every visible outcome is printed on the server console; this is the same feed.</p><div class="console" id="log"></div>`;
+  main.innerHTML = `
+    <div class="page-bar">
+      <div class="page-bar-left">
+        <h1>Audit Console</h1>
+        <p class="subline">Live server event log mirror.</p>
+      </div>
+    </div>
+    <div class="console" id="log"></div>`;
   async function refresh() {
     const rows = await api('/events');
     $('#log').innerHTML = rows.map((r) => `<div class="${r.level}"><time>${new Date(r.at).toLocaleTimeString()}</time>${esc(r.level.padEnd(5))} ${esc(r.message)}</div>`).join('') || '<span class="muted">No events yet.</span>';
@@ -1888,20 +2744,202 @@ const openStock = (it, act = 'research') => {
   else location.hash = act;
 };
 tickerSuggest($('#globalSearch'), $('#globalList'), openStock, null, { actions: true });
+const scModal = $('#shortcutModal');
+const toggleShortcuts = (show) => {
+  if (!scModal) return;
+  scModal.hidden = show === undefined ? !scModal.hidden : !show;
+};
+$('#shortcutsBtn')?.addEventListener('click', () => toggleShortcuts(true));
+$('#shortcutClose')?.addEventListener('click', () => toggleShortcuts(false));
+scModal?.addEventListener('click', (e) => { if (e.target === scModal) toggleShortcuts(false); });
+
+// ---------- Desk Assistant Chatbot ----------
+const chatDrawer = $('#assistantDrawer');
+const chatToggleBtn = $('#assistantToggle');
+const chatLog = $('#chatMessages');
+const chatHistory = [];
+const formatChatText = (text) => esc(text)
+  .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+  .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+  .split(/\n{2,}/)
+  .map((p) => `<p>${p.replace(/\n/g, '<br>')}</p>`)
+  .join('');
+
+function renderChat() {
+  if (!chatLog) return;
+  if (!chatHistory.length) {
+    chatLog.innerHTML = `<div class="chat-msg assistant"><p><strong>Desk Assistant ready.</strong> Ask about any stock (e.g. <code>Analyze NVDA</code>), your portfolio risk, news sentiment, market regime, or auto-traders.</p></div>`;
+    return;
+  }
+  chatLog.innerHTML = chatHistory.map((m) => {
+    if (m.pending) {
+      return `<div class="chat-msg assistant">${skeletonLines(3)}</div>`;
+    }
+    const chipsHtml = m.chips?.length
+      ? `<div class="chat-chips">${m.chips.map((c) => `<span class="chat-chip ${esc(c.tone || '')}">${esc(c.label)}: ${esc(c.value)}</span>`).join('')}</div>`
+      : '';
+    const actsHtml = m.actions?.length
+      ? `<div class="chat-acts">${m.actions.map((a) => `<button type="button" class="xs ghost" data-chat-view="${esc(a.view)}" data-chat-ticker="${esc(a.ticker || '')}">${esc(a.label)} →</button>`).join('')}</div>`
+      : '';
+    return `<div class="chat-msg ${esc(m.role)}">${formatChatText(m.content)}${chipsHtml}${actsHtml}</div>`;
+  }).join('');
+  chatLog.querySelectorAll('[data-chat-view]').forEach((b) => b.addEventListener('click', () => {
+    jumpTo(b.dataset.chatView, b.dataset.chatTicker || null);
+  }));
+  chatLog.scrollTop = chatLog.scrollHeight;
+}
+
+function paintChatBadge(st) {
+  const badge = $('#chatModeBadge');
+  if (!badge || !st) return;
+  const active = Boolean(st.llmConfigured || st.mode === 'llm');
+  badge.textContent = active ? (st.provider === 'nvidia' ? 'NVIDIA LLM' : 'LLM') : 'GROUNDED';
+  badge.className = `pill ${active ? 'OK' : 'PENDING'}`;
+}
+
+function toggleAssistant(show) {
+  if (!chatDrawer) return;
+  const open = show === undefined ? chatDrawer.hidden : Boolean(show);
+  chatDrawer.hidden = !open;
+  chatToggleBtn?.classList.toggle('active', open);
+  if (open) {
+    renderChat();
+    api('/assistant/status').then(paintChatBadge).catch(() => {});
+    setTimeout(() => $('#chatInput')?.focus(), 40);
+  }
+}
+
+async function sendChatMessage(rawText) {
+  const message = String(rawText || '').trim();
+  if (!message) return;
+  const input = $('#chatInput');
+  if (input) input.value = '';
+  chatHistory.push({ role: 'user', content: message });
+  const pendingIdx = chatHistory.push({ role: 'assistant', pending: true }) - 1;
+  renderChat();
+  try {
+    const res = await api('/assistant/chat', {
+      method: 'POST',
+      body: {
+        message,
+        portfolioId: state.portfolioId,
+        activeTicker: state.researchTicker || null,
+        activeView: location.hash.slice(1) || 'dashboard',
+        history: chatHistory.slice(0, -2).filter((x) => !x.pending).slice(-6),
+      },
+    });
+    paintChatBadge({ mode: res.mode, provider: res.model?.includes('/') ? 'nvidia' : '' });
+    chatHistory[pendingIdx] = {
+      role: 'assistant',
+      content: res.reply,
+      chips: res.chips,
+      actions: res.actions,
+    };
+  } catch (err) {
+    chatHistory[pendingIdx] = {
+      role: 'assistant',
+      content: `Assistant error: ${err.message}`,
+    };
+  }
+  renderChat();
+}
+
+chatToggleBtn?.addEventListener('click', () => toggleAssistant());
+$('#chatCloseBtn')?.addEventListener('click', () => toggleAssistant(false));
+$('#chatClearBtn')?.addEventListener('click', () => { chatHistory.length = 0; renderChat(); });
+$('#chatConfigBtn')?.addEventListener('click', () => {
+  const p = $('#chatConfigPanel');
+  if (p) p.hidden = !p.hidden;
+});
+$('#chatProvider')?.addEventListener('change', (e) => {
+  const m = $('#chatModelInput');
+  if (!m) return;
+  m.value = e.target.value === 'nvidia' ? 'meta/llama-3.1-70b-instruct' : 'gpt-4o-mini';
+});
+$('#chatConfigPanel')?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const apiKey = $('#chatKeyInput')?.value?.trim();
+  if (!apiKey) { toast('Paste an API key first', true); return; }
+  const provider = $('#chatProvider')?.value || 'nvidia';
+  const model = $('#chatModelInput')?.value?.trim();
+  busy(e.submitter, async () => {
+    const st = await api('/assistant/config', { method: 'POST', body: { apiKey, provider, model } });
+    if ($('#chatKeyInput')) $('#chatKeyInput').value = '';
+    $('#chatConfigPanel').hidden = true;
+    paintChatBadge(st);
+    toast(`Connected ${st.provider === 'nvidia' ? 'NVIDIA NIM' : 'LLM'} (${st.model})`);
+  });
+});
+$('#chatKeyClearBtn')?.addEventListener('click', (e) => busy(e.target, async () => {
+  const st = await api('/assistant/config', { method: 'POST', body: { apiKey: '' } });
+  if ($('#chatKeyInput')) $('#chatKeyInput').value = '';
+  paintChatBadge(st);
+  toast('API key cleared; using offline grounded mode');
+}));
+$('#chatForm')?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  sendChatMessage($('#chatInput')?.value);
+});
+$('#chatQuickPrompts')?.querySelectorAll('[data-prompt]').forEach((b) =>
+  b.addEventListener('click', () => sendChatMessage(b.dataset.prompt)),
+);
+
+let chordPrefix = '';
+let chordTimer;
+const CHORD_ROUTES = { o: 'dashboard', t: 'trade', r: 'research', n: 'news', a: 'strategy', s: 'suggestions', l: 'console' };
 document.addEventListener('keydown', (e) => {
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
-  if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+  if (e.key === 'Escape') {
+    toggleShortcuts(false);
+    toggleAssistant(false);
+    return;
+  }
+  if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === '/') {
     e.preventDefault();
     $('#globalSearch').focus();
+    return;
+  }
+  if (e.key === '?') {
+    e.preventDefault();
+    toggleShortcuts();
+    return;
+  }
+  const k = e.key.toLowerCase();
+  if (k === 'c' && chordPrefix !== 'g') {
+    e.preventDefault();
+    toggleAssistant();
+    return;
+  }
+  if (chordPrefix === 'g' && CHORD_ROUTES[k]) {
+    e.preventDefault();
+    chordPrefix = '';
+    clearTimeout(chordTimer);
+    jumpTo(CHORD_ROUTES[k]);
+    return;
+  }
+  if (k === 'g') {
+    chordPrefix = 'g';
+    clearTimeout(chordTimer);
+    chordTimer = setTimeout(() => { chordPrefix = ''; }, 900);
+  } else {
+    chordPrefix = '';
   }
 });
 
 window.addEventListener('hashchange', render);
 await loadInvestors();
-// News context is optional: only offer it when the server has a search API key.
 try {
-  state.newsEnabled = (await api('/news/status')).enabled;
+  const [ns, live] = await Promise.all([
+    api('/news/status').catch(() => ({ enabled: false })),
+    api('/market/live?limit=6').catch(() => null),
+  ]);
+  state.newsEnabled = Boolean(ns?.enabled);
+  if (live) updateHeaderDesk(null, live);
 } catch {
   state.newsEnabled = false;
+}
+if (state.portfolioId) {
+  api(`/portfolios/${state.portfolioId}`).then((s) => updateHeaderDesk(s, null)).catch(() => {});
 }
 render();

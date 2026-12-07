@@ -1,3 +1,4 @@
+import './env.js';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,8 +20,10 @@ import * as market from './services/market.js';
 import * as analytics from './services/analytics.js';
 import * as risk from './services/risk.js';
 import * as brief from './services/brief.js';
+import * as assistant from './services/assistant.js';
 import { runCycle, startEngine } from './services/engine.js';
 import { liveConfig, refreshLiveQuote, refreshPortfolioQuotes, getLiveMarket } from './services/live.js';
+import * as bots from './services/bots.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -129,9 +132,31 @@ export function createApp() {
     });
   });
 
-  // News context (optional, Section 5). Off unless TAVILY_API_KEY is set; display-only.
-  api.get('/news/status', (req, res) => res.json({ enabled: Boolean(news.newsConfig.apiKey), ttlHours: news.newsConfig.ttlMs / 3_600_000 }));
-  api.get('/stocks/:ticker/news', async (req, res) => res.json(await news.getNews(req.params.ticker, { force: req.query.force === '1' })));
+  // News gathering & analysis (display-only context; never affects quotes, fills, or scores).
+  api.get('/news/status', (req, res) => res.json(news.newsStatus()));
+  api.get('/news/market', async (req, res) =>
+    res.json(await news.getMarketNews({ force: req.query.force === '1', query: req.query.q })),
+  );
+  api.get('/news/feed', (req, res) =>
+    res.json(news.getNewsFeed({
+      limit: req.query.limit,
+      sentiment: req.query.sentiment,
+      topic: req.query.topic,
+      ticker: req.query.ticker,
+    })),
+  );
+  api.post('/news/gather', async (req, res) => {
+    const tickers = Array.isArray(req.body?.tickers) ? req.body.tickers : [];
+    if (!tickers.length) throw new AppError('tickers must be a non-empty array');
+    if (tickers.length > 20) throw new AppError('At most 20 tickers may be gathered at once');
+    res.json(await news.gatherNews(tickers, { force: Boolean(req.body?.force) }));
+  });
+  api.get('/stocks/:ticker/news', async (req, res) =>
+    res.json(await news.getNews(req.params.ticker, { force: req.query.force === '1', query: req.query.q })),
+  );
+  api.get('/portfolios/:id/news', async (req, res) =>
+    res.json(await news.getPortfolioNews(Number(req.params.id), { force: req.query.force === '1' })),
+  );
 
   // Report #2 Research: trader analytics, grounded analyst brief, market overview.
   api.get('/stocks/:ticker/analytics', async (req, res) => {
@@ -179,6 +204,18 @@ export function createApp() {
   );
   api.get('/market/overview', async (req, res) => res.json(await analytics.getMarketOverview({ force: req.query.force === '1' })));
   api.get('/ai/status', (req, res) => res.json(brief.briefStatus()));
+  api.get('/assistant/status', (req, res) => res.json(assistant.assistantStatus()));
+  api.post('/assistant/config', (req, res) => res.json(assistant.configureAssistant(req.body || {})));
+  api.post('/assistant/chat', async (req, res) =>
+    res.json(await assistant.chatWithAssistant({
+      message: req.body?.message,
+      portfolioId: req.body?.portfolioId ?? null,
+      activeTicker: req.body?.activeTicker ?? null,
+      activeView: req.body?.activeView ?? null,
+      history: req.body?.history,
+      useLlm: req.body?.useLlm !== false,
+    })),
+  );
 
   // UC-4 Strategy advice
   api.get('/simulations/strategies', (req, res) => res.json({
@@ -226,8 +263,22 @@ export function createApp() {
     res.json(hedges.unwindHedge(Number(req.params.id)));
   });
 
-  // UC-7 Baskets + engine
+  // UC-7 Baskets + Auto-traders + engine
   api.get('/baskets', (req, res) => res.json({ windowSec: basketConfig.windowMs / 1000, baskets: listBaskets() }));
+  api.get('/bots', (req, res) => res.json(bots.listBots()));
+  api.post('/bots/toggle', (req, res) => {
+    const next = typeof req.body?.enabled === 'boolean' ? req.body.enabled : !bots.botsConfig.enabled;
+    bots.botsConfig.enabled = next;
+    if (next) bots.ensureBots();
+    res.json(bots.listBots());
+  });
+  api.post('/bots/step', async (req, res) => {
+    bots.ensureBots();
+    const step = bots.stepBots(new Date(), { force: true });
+    await refreshPortfolioQuotes();
+    const cycle = runCycle(new Date(), { force: req.query.force === '1' });
+    res.json({ ...step, cycle, ...bots.listBots() });
+  });
   // ?force=1 closes any OPEN basket window immediately (demo button); the engine never forces.
   api.post('/engine/cycle', async (req, res) => {
     await refreshPortfolioQuotes();

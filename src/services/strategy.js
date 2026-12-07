@@ -1,6 +1,6 @@
 // Trading Strategy concept: indicator-based entry/exit rules, multi-window backtests
 // over the full history, and a risk-adjusted recommendation of rules + check frequency.
-import { sma, ema, rsi, macd, bollinger, donchian } from './indicators.js';
+import { sma, ema, rsi, macd, bollinger, donchian, adx, stochastic, vwap, obv, roc, atr } from './indicators.js';
 import { createHash } from 'node:crypto';
 import { getBars, loadHistory, getStock } from './stock.js';
 import { median, normalizeTicker, AppError } from '../util.js';
@@ -84,6 +84,74 @@ export const STRATEGIES = {
     rules: 'Enter long when RSI(51) rises above 55; exit when it falls below 45; hold in between.',
     prepare: (c) => ({ r: rsi(c, 51) }),
     signal: (x, i) => (x.r[i] == null ? 'HOLD' : x.r[i] > 55 ? 'BUY' : x.r[i] < 45 ? 'SELL' : 'HOLD'),
+  },
+  ADX_TREND: {
+    name: 'ADX directional trend',
+    rules: 'Enter long when ADX(14) >= 25, +DI > -DI, and close > EMA(50); exit when -DI > +DI or close < EMA(50).',
+    prepare: (c, bars) => {
+      const b = bars || c.map((v) => ({ open: v, high: v, low: v, close: v, volume: 1 }));
+      return { ...adx(b, 14), trend: ema(c, 50), close: c };
+    },
+    signal: (x, i) => {
+      if (x.adx[i] == null || x.trend[i] == null) return 'HOLD';
+      if (x.minusDI[i] > x.plusDI[i] || x.close[i] < x.trend[i]) return 'SELL';
+      if (x.adx[i] >= 25 && x.plusDI[i] > x.minusDI[i] && x.close[i] > x.trend[i]) return 'BUY';
+      return 'HOLD';
+    },
+  },
+  STOCHASTIC_REVERSION: {
+    name: 'Stochastic %K/%D',
+    rules: 'Enter long when Stochastic %K(14) < 20 and %K > %D; exit when %K > 80 and %K < %D.',
+    prepare: (c, bars) => {
+      const b = bars || c.map((v) => ({ open: v, high: v, low: v, close: v, volume: 1 }));
+      return stochastic(b, 14, 3);
+    },
+    signal: (x, i) => {
+      if (x.k[i] == null || x.d[i] == null) return 'HOLD';
+      if (x.k[i] < 20 && x.k[i] > x.d[i]) return 'BUY';
+      if (x.k[i] > 80 && x.k[i] < x.d[i]) return 'SELL';
+      return 'HOLD';
+    },
+  },
+  VWAP_MOMENTUM: {
+    name: 'VWAP & OBV flow',
+    rules: 'Enter long when close > VWAP(20) and OBV > SMA(OBV, 10); exit when both turn negative.',
+    prepare: (c, bars) => {
+      const b = bars || c.map((v) => ({ open: v, high: v, low: v, close: v, volume: 1 }));
+      const ob = obv(b);
+      return { close: c, vw: vwap(b, 20), obv: ob, obvSma: sma(ob, 10) };
+    },
+    signal: (x, i) => {
+      if (x.vw[i] == null || x.obvSma[i] == null) return 'HOLD';
+      if (x.close[i] > x.vw[i] && x.obv[i] > x.obvSma[i]) return 'BUY';
+      if (x.close[i] < x.vw[i] && x.obv[i] < x.obvSma[i]) return 'SELL';
+      return 'HOLD';
+    },
+  },
+  ROC_MOMENTUM: {
+    name: 'ROC 20 momentum',
+    rules: 'Enter long when 20-day ROC > +4% and close > SMA(50); exit when ROC < -3% or close < SMA(50).',
+    prepare: (c) => ({ r: roc(c, 20), trend: sma(c, 50), close: c }),
+    signal: (x, i) => {
+      if (x.r[i] == null || x.trend[i] == null) return 'HOLD';
+      if (x.r[i] < -3 || x.close[i] < x.trend[i]) return 'SELL';
+      if (x.r[i] > 4 && x.close[i] > x.trend[i]) return 'BUY';
+      return 'HOLD';
+    },
+  },
+  ATR_CHANNEL_BREAKOUT: {
+    name: 'ATR volatility channel',
+    rules: 'Enter long when close > EMA(20) + 1.5 * ATR(14); exit when close < EMA(20) - 0.5 * ATR(14).',
+    prepare: (c, bars) => {
+      const b = bars || c.map((v) => ({ open: v, high: v, low: v, close: v, volume: 1 }));
+      return { close: c, mid: ema(c, 20), atr: atr(b, 14) };
+    },
+    signal: (x, i) => {
+      if (x.mid[i] == null || x.atr[i] == null) return 'HOLD';
+      if (x.close[i] > x.mid[i] + 1.5 * x.atr[i]) return 'BUY';
+      if (x.close[i] < x.mid[i] - 0.5 * x.atr[i]) return 'SELL';
+      return 'HOLD';
+    },
   },
   BUY_HOLD: {
     name: 'Buy & hold (baseline)',
