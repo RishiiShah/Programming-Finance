@@ -144,7 +144,7 @@ export async function generateBriefJson(facts, context = {}) {
 const CHAT_SYSTEM_PROMPT = `You are Paper Trader Desk Assistant, a sharp institutional equity trading desk analyst.
 Answer the user's question directly, structured cleanly with bold section headers and concise bullet points (- ).
 Use ONLY the computed facts provided in Context. Never invent prices, percentages, statistics, or news items.
-Highlight what matters: price/change, trend regime (vs SMA50/SMA200), composite setup, momentum (RSI), key levels (ATR stop, support/resistance), 1y volatility/drawdown, strategy signal, and portfolio exposure if present.
+Highlight what matters cleanly in ~180-220 words max: price/change, trend regime (vs SMA50/SMA200), composite setup, momentum (RSI), key levels (ATR stop, support/resistance), recent headlines/sentiment if present, strategy signal, and portfolio exposure if present.
 Never give buy/sell advice or guaranteed targets. End stock/strategy notes with one short informational disclaimer line.`;
 
 export async function generateChatReply(userMessage, contextPacket, history = []) {
@@ -156,7 +156,7 @@ export async function generateChatReply(userMessage, contextPacket, history = []
   const res = await callChatCompletion({
     model: llmConfig.model,
     temperature: 0.2,
-    max_tokens: 450,
+    max_tokens: 750,
     messages: [
       { role: 'system', content: `${CHAT_SYSTEM_PROMPT}\nContext:\n${JSON.stringify(contextPacket)}` },
       ...recent,

@@ -54,6 +54,15 @@ describe('Desk Assistant Chatbot', () => {
     const stockHelp = await chatWithAssistant({ message: 'help me with AAPL' });
     expect(stockHelp.tickers).toEqual(['AAPL']);
     expect(stockHelp.reply).not.toContain('Desk Capabilities');
+
+    const jensenForecast = await chatWithAssistant({ message: 'how do you forecast nvda stock based on recent updates of jensen huang' });
+    expect(jensenForecast.tickers).toEqual(['NVDA']);
+    expect(jensenForecast.reply).toContain('NVDA News');
+    expect(jensenForecast.reply).not.toContain('Desk Capabilities');
+
+    const typoNews = await chatWithAssistant({ message: 'recent ndvia nes' });
+    expect(typoNews.tickers).toEqual(['NVDA']);
+    expect(typoNews.reply).toContain('NVDA News');
   });
 
   it('summarizes portfolio holdings, market regime, and auto-traders without mutating orders', async () => {

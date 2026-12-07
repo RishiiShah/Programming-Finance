@@ -32,6 +32,66 @@ const KNOWN_MAP = new Map([
 
 const pctStr = (v, d = 1) => (v == null || !Number.isFinite(v) ? '—' : `${v >= 0 ? '+' : ''}${(v * 100).toFixed(d)}%`);
 
+const EXEC_ALIASES = new Map([
+  ['jensen', 'NVDA'], ['huang', 'NVDA'], ['geforce', 'NVDA'], ['cuda', 'NVDA'],
+  ['nadella', 'MSFT'], ['satya', 'MSFT'],
+  ['elon', 'TSLA'], ['musk', 'TSLA'], ['spacex', 'TSLA'],
+  ['zuckerberg', 'META'], ['instagram', 'META'], ['whatsapp', 'META'],
+  ['bezos', 'AMZN'], ['jassy', 'AMZN'], ['aws', 'AMZN'],
+  ['pichai', 'GOOGL'], ['sundar', 'GOOGL'], ['youtube', 'GOOGL'],
+  ['buffett', 'BRK-B'], ['berkshire', 'BRK-B'],
+]);
+
+const TYPO_STOPWORDS = new Set([
+  'with', 'from', 'that', 'this', 'what', 'when', 'where', 'which', 'about', 'into',
+  'more', 'most', 'some', 'such', 'than', 'then', 'them', 'they', 'have', 'will',
+  'your', 'make', 'like', 'look', 'give', 'tell', 'show', 'best', 'good', 'risk',
+  'news', 'data', 'rate', 'high', 'last', 'year', 'time', 'long', 'back', 'next',
+]);
+
+function damerauOneOrTwo(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > 2) return 99;
+  const dp = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return dp[m][n];
+}
+
+const skeleton = (w) => w[0] + w.slice(1).replace(/[aeiouy]/g, '');
+
+function matchFuzzyTicker(words, add) {
+  for (const w of words) {
+    if (w.length < 4 || TYPO_STOPWORDS.has(w)) continue;
+    const wSkel = skeleton(w);
+    for (const u of UNIVERSE) {
+      const tl = u.ticker.toLowerCase();
+      const firstWord = u.name.toLowerCase().split(/[\s.,]+/)[0];
+      if (w[0] === tl[0] && tl.length >= 3 && damerauOneOrTwo(w, tl) <= 1) {
+        add(u.ticker);
+        return;
+      }
+      if (firstWord.length >= 5 && w[0] === firstWord[0]) {
+        const fwSkel = skeleton(firstWord);
+        if (damerauOneOrTwo(w, firstWord) <= 1 || (wSkel.length >= 3 && fwSkel.length >= 3 && damerauOneOrTwo(wSkel, fwSkel) <= 1)) {
+          add(u.ticker);
+          return;
+        }
+      }
+    }
+  }
+}
+
 function extractTickers(message, activeTicker = null) {
   const found = [];
   const add = (t) => {
@@ -57,14 +117,19 @@ function extractTickers(message, activeTicker = null) {
     }
   }
 
-  // 3. Company name matches for convenience (e.g. "apple", "nvidia", "microsoft")
+  // 3. Company name, executive alias, and light typo matches (e.g. "apple", "ndvia", "jensen huang")
   const lower = message.toLowerCase();
+  const words = lower.match(/\b[a-z]{3,}\b/g) || [];
+  for (const w of words) {
+    if (EXEC_ALIASES.has(w)) add(EXEC_ALIASES.get(w));
+  }
   for (const u of UNIVERSE) {
     const firstWord = u.name.toLowerCase().split(/[\s.,]+/)[0];
     if (firstWord.length >= 4 && new RegExp(`\\b${firstWord}\\b`, 'i').test(lower)) {
       add(u.ticker);
     }
   }
+  if (!found.length) matchFuzzyTicker(words, add);
 
   // 4. Contextual fallback when user asks about "this stock" / "it"
   if (!found.length && activeTicker && /\b(this stock|this ticker|it|current stock|chart)\b/i.test(lower)) {
@@ -82,11 +147,12 @@ function detectIntents(message, tickers) {
   const m = message.toLowerCase();
   const wantPlatformHelp = /\b(shortcut|shortcuts|hotkey|hotkeys|what can you|how do i use|capabilities|order type|stop[- ]loss|basket|hedge)\b/.test(m);
   const wantPortfolio = /\b(portfolio|holdings|positions|my book|my cash|buying power|equity|pnl|p&l|profit|loss|orders|allocation|diversif)\b/.test(m);
-  const wantNews = /\b(news|headline|headlines|sentiment|catalyst|catalysts|tone|moving|why)\b/.test(m);
+  const wantForecast = /\b(forecast|outlook|predict\w*|projection|target|scenario)\b/.test(m);
+  const wantNews = /\b(news|nes|newz|headline\w*|sentiment|catalyst\w*|tone|moving|why|updates?|recent\w*|latest|ceo|announce\w*|jensen|huang|cook|musk|earnings)\b/.test(m);
   const wantMarket = /\b(market|regime|breadth|macro|mood|movers|sector|spy|s&p|overall)\b/.test(m);
   const wantBots = /\b(bot|bots|auto[- ]?trader|autotrader|algo|algos|leaderboard)\b/.test(m);
-  const wantStrategy = /\b(strategy|strategies|backtest|advisor|recommend|rule|signal|best)\b/.test(m);
-  const wantStock = tickers.length > 0 && (/\b(price|quote|analy|rsi|sma|ema|macd|adx|atr|support|resistance|stop|risk|beta|chart|look|check|how|tell|about|help)\b/.test(m) || (!wantNews && !wantStrategy));
+  const wantStrategy = /\b(strategy|strategies|backtest|advisor|recommend|rule|signal|best)\b/.test(m) || wantForecast;
+  const wantStock = tickers.length > 0 && (/\b(price|quote|analy\w*|rsi|sma|ema|macd|adx|atr|support|resistance|stop|risk|beta|chart|look|check|how|tell|about|help|forecast|outlook|updates?|recent)\b/.test(m) || (!wantNews && !wantStrategy));
   const isHelp = wantPlatformHelp || (/\b(help|guide|explain)\b/.test(m) && !tickers.length && !wantPortfolio && !wantNews && !wantMarket && !wantBots && !wantStrategy);
 
   // If query is very short or generic without specific keyword, inspect portfolio + market
@@ -94,7 +160,7 @@ function detectIntents(message, tickers) {
   return {
     isHelp,
     wantPortfolio: wantPortfolio || fallbackOverview,
-    wantNews,
+    wantNews: wantNews || wantForecast,
     wantMarket: wantMarket || fallbackOverview,
     wantBots,
     wantStrategy,
@@ -262,8 +328,15 @@ export async function chatWithAssistant({
           const sent = n.analysis.sentiment;
           stockObj.newsSentiment = sent;
           stockObj.topHeadline = n.items[0].title;
+          stockObj.headlines = n.items.slice(0, 4).map((it) => ({
+            title: it.title,
+            source: it.source,
+            publishedAt: it.publishedAt,
+            sentiment: it.sentiment?.label || 'NEUTRAL',
+          }));
           chips.push({ label: `${ticker} News`, value: `${sent.label} (${sent.score >= 0 ? '+' : ''}${sent.score.toFixed(2)})`, tone: sent.label === 'BULLISH' ? 'pos' : sent.label === 'BEARISH' ? 'neg' : '' });
-          sections.push(`**${ticker} News**: ${n.items.length} headline(s), weighted sentiment ${sent.label} (${sent.score.toFixed(2)}). Latest: "${n.items[0].title}".`);
+          const bulletHeadlines = n.items.slice(0, 3).map((it) => `- "${it.title}" (${it.source || 'feed'})`).join('\n');
+          sections.push(`**${ticker} News**: ${n.items.length} headline(s), weighted sentiment ${sent.label} (${sent.score.toFixed(2)}).\n${bulletHeadlines}`);
         } else {
           sections.push(`**${ticker} News**: ${n.reason ? `Unavailable (${n.reason})` : 'No recent headlines gathered.'}`);
         }
