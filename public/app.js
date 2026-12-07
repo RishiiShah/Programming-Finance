@@ -1071,9 +1071,31 @@ function rsiDatasets(ch, ds) {
   ];
 }
 
+const INDICATOR_GLOSSARY = [
+  ['SMA 50 / 200', 'Simple Moving Average: trailing 50- and 200-bar mean prices; price above signals uptrend (Golden Cross when 50 > 200).'],
+  ['SMA 21 / 51', 'Short-term moving averages highlighting swing momentum shifts earlier than SMA 50/200.'],
+  ['Bollinger Bands', 'SMA(20) +/- 2 standard deviations; gauges volatility expansion and overextended reversals.'],
+  ['Donchian Channel', 'Highest high and lowest low over 20 bars; frames trend breakouts and trailing exit levels.'],
+  ['VWAP (20)', 'Volume-Weighted Average Price: volume-adjusted fair value benchmark tracked by desks.'],
+  ['RSI (14 / 21 / 51)', 'Relative Strength Index (0-100): speed of price gains vs losses; < 30 oversold, > 70 overbought.'],
+  ['MACD Histogram', 'Moving Average Convergence Divergence spread vs signal EMA; rising positive bars indicate bullish momentum.'],
+  ['Stochastic %K / %D', 'Range oscillator (0-100): close relative to 14-bar range; < 20 oversold, > 80 overbought.'],
+  ['OBV', 'On-Balance Volume: cumulative volume flow adding up-days and subtracting down-days to confirm moves.'],
+  ['ADX / +DI / −DI', 'Average Directional Index: ADX > 25 confirms strong trend; +DI vs −DI shows buyer vs seller control.'],
+  ['ATR / ATR Stop', 'Average True Range volatility; ATR Stop places a volatility-scaled exit 2 x ATR below price.'],
+];
+
+const indicatorLegendHtml = (open = false) => `
+  <details class="legend-details"${open ? ' open' : ''}>
+    <summary>Indicator Legend — RSI, SMA, MACD, ADX, Bollinger, VWAP &amp; more</summary>
+    <div class="legend-grid">
+      ${INDICATOR_GLOSSARY.map(([term, desc]) => `<div class="legend-item"><strong>${esc(term)}</strong><span>${esc(desc)}</span></div>`).join('')}
+    </div>
+  </details>`;
+
 function wireOverlayToggles(barEl, chartInst, groups) {
   if (!barEl || !chartInst) return;
-  barEl.innerHTML = groups.map((g) => `<button type="button" class="overlay-pill ${g.on ? 'on' : ''}" data-ov="${g.id}">${esc(g.label)}</button>`).join('');
+  barEl.innerHTML = groups.map((g) => `<button type="button" class="overlay-pill ${g.on ? 'on' : ''}" data-ov="${g.id}" title="${esc(g.hint || g.label)}">${esc(g.label)}</button>`).join('');
   const sync = () => {
     for (const g of groups) {
       for (const name of g.labels) {
@@ -1147,9 +1169,10 @@ function renderStrategy(rec, ch) {
       </div>
       <div class="chart-box" style="height:270px"><canvas id="priceChart"></canvas></div>
       <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--rule)">
-        <div class="study-head"><span>RSI (14) Momentum</span><span class="muted" style="font-weight:500">Click legend to toggle RSI 21 / 51</span></div>
+        <div class="study-head"><span>RSI (14) Momentum <span class="study-hint">&lt; 30 oversold · &gt; 70 overbought</span></span><span class="muted" style="font-weight:500">Click legend for RSI 21 / 51</span></div>
         <div class="chart-box short"><canvas id="rsiChart"></canvas></div>
       </div>
+      ${indicatorLegendHtml()}
     </section>
     ${state.newsEnabled ? `
     <section class="card" style="margin-top:16px">
@@ -1208,9 +1231,9 @@ function renderStrategy(rec, ch) {
     }),
   });
   wireOverlayToggles($('#stratOverlayBar'), stratPriceChart, [
-    { id: 'smaLong', label: 'SMA 50/200', labels: ['SMA 50', 'SMA 200'], on: true },
-    { id: 'smaShort', label: 'SMA 21/51', labels: ['SMA 21', 'SMA 51'], on: false },
-    { id: 'bb', label: 'Bollinger', labels: ['Bollinger upper', 'Bollinger lower'], on: false },
+    { id: 'smaLong', label: 'SMA 50/200', labels: ['SMA 50', 'SMA 200'], hint: 'Long/medium-term Simple Moving Averages', on: true },
+    { id: 'smaShort', label: 'SMA 21/51', labels: ['SMA 21', 'SMA 51'], hint: 'Short-term swing moving averages', on: false },
+    { id: 'bb', label: 'Bollinger', labels: ['Bollinger upper', 'Bollinger lower'], hint: 'SMA(20) ± 2 std dev volatility bands', on: false },
   ]);
   chart($('#rsiChart'), {
     type: 'line',
@@ -1602,26 +1625,27 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
           <div class="panel-body">
             <div class="study-grid" id="researchStudyGrid">
               <div class="study-card" data-study="rsi">
-                <div class="study-head"><span>Momentum · RSI (14)</span><span class="mono">${num(a.indicators.rsi14, 1)}</span></div>
+                <div class="study-head"><span>Momentum · RSI (14) <span class="study-hint">&lt; 30 oversold · &gt; 70 overbought</span></span><span class="mono">${num(a.indicators.rsi14, 1)}</span></div>
                 <div class="chart-box study"><canvas id="researchRsiChart"></canvas></div>
               </div>
               <div class="study-card" data-study="macd">
-                <div class="study-head"><span>Impulse · MACD Histogram</span><span class="mono ${signCls(a.indicators.macdHist)}">${num(a.indicators.macdHist, 3)}</span></div>
+                <div class="study-head"><span>Impulse · MACD Histogram <span class="study-hint">&gt; 0 bullish momentum · &lt; 0 bearish</span></span><span class="mono ${signCls(a.indicators.macdHist)}">${num(a.indicators.macdHist, 3)}</span></div>
                 <div class="chart-box study"><canvas id="researchMacdChart"></canvas></div>
               </div>
               <div class="study-card" data-study="stoch">
-                <div class="study-head"><span>Oscillator · Stochastic %K / %D</span><span class="mono">${num(a.indicators.stochK, 1)} / ${num(a.indicators.stochD, 1)}</span></div>
+                <div class="study-head"><span>Oscillator · Stochastic %K / %D <span class="study-hint">&lt; 20 oversold · &gt; 80 overbought</span></span><span class="mono">${num(a.indicators.stochK, 1)} / ${num(a.indicators.stochD, 1)}</span></div>
                 <div class="chart-box study"><canvas id="researchStochChart"></canvas></div>
               </div>
               <div class="study-card" data-study="obv">
-                <div class="study-head"><span>Volume · On-Balance Volume</span><span class="mono">${num(a.indicators.obvSlope, 0)}</span></div>
+                <div class="study-head"><span>Volume · On-Balance Volume <span class="study-hint">Rising OBV confirms buying accumulation</span></span><span class="mono">${num(a.indicators.obvSlope, 0)}</span></div>
                 <div class="chart-box study"><canvas id="researchObvChart"></canvas></div>
               </div>
               <div class="study-card" data-study="adx">
-                <div class="study-head"><span>Trend Strength · ADX / +DI / −DI</span><span class="mono">${num(a.indicators.adx14, 1)}</span></div>
+                <div class="study-head"><span>Trend Strength · ADX / +DI / −DI <span class="study-hint">ADX &gt; 25 strong trend; +DI vs −DI direction</span></span><span class="mono">${num(a.indicators.adx14, 1)}</span></div>
                 <div class="chart-box study"><canvas id="researchAdxChart"></canvas></div>
               </div>
             </div>
+            ${indicatorLegendHtml()}
           </div>
         </section>
         <div class="grid two">
@@ -1766,11 +1790,11 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
     }),
   });
   wireOverlayToggles($('#researchOverlayBar'), researchPrice, [
-    { id: 'smaLong', label: 'SMA 50/200', labels: ['SMA 50', 'SMA 200'], on: true },
-    { id: 'smaShort', label: 'SMA 21/51', labels: ['SMA 21', 'SMA 51'], on: false },
-    { id: 'bb', label: 'Bollinger', labels: ['Bollinger upper', 'Bollinger lower'], on: false },
-    { id: 'donchian', label: 'Donchian', labels: ['Donchian high', 'Donchian low'], on: false },
-    { id: 'vwap', label: 'VWAP', labels: ['VWAP 20'], on: false },
+    { id: 'smaLong', label: 'SMA 50/200', labels: ['SMA 50', 'SMA 200'], hint: '50- and 200-bar Simple Moving Averages', on: true },
+    { id: 'smaShort', label: 'SMA 21/51', labels: ['SMA 21', 'SMA 51'], hint: '21- and 51-bar swing moving averages', on: false },
+    { id: 'bb', label: 'Bollinger', labels: ['Bollinger upper', 'Bollinger lower'], hint: 'SMA(20) ± 2 standard deviations', on: false },
+    { id: 'donchian', label: 'Donchian', labels: ['Donchian high', 'Donchian low'], hint: '20-bar highest high / lowest low channel', on: false },
+    { id: 'vwap', label: 'VWAP', labels: ['VWAP 20'], hint: '20-bar Volume-Weighted Average Price', on: false },
   ]);
   const studyGrid = $('#researchStudyGrid');
   const applyStudyTab = (tab) => {
