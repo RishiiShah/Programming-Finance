@@ -102,6 +102,56 @@ describe('Desk Assistant Chatbot', () => {
     expect(fb.reply).toContain('AAPL');
   });
 
+  it('runs true 2-stage NLP tool planning for multi-intent and conceptual queries', async () => {
+    llmConfig.apiKey = 'test-nlp-key';
+    let call = 0;
+    let capturedContext = null;
+    globalThis.fetch = async (_url, opts) => {
+      call++;
+      const body = JSON.parse(opts.body);
+      if (call === 1) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { content: JSON.stringify({ tools: [{ name: 'stock', ticker: 'AAPL', news: false, strategy: true }, { name: 'screen', filter: 'oversold' }] }) } }],
+          }),
+        };
+      }
+      if (call === 2) {
+        capturedContext = JSON.parse(body.messages[0].content.split('Context:\n')[1]);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ choices: [{ message: { content: 'Compared AAPL with oversold candidates.' } }] }),
+        };
+      }
+      if (call === 3) {
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '{"tools":[]}' } }] }) };
+      }
+      capturedContext = JSON.parse(body.messages[0].content.split('Context:\n')[1]);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: 'ATR Stop scales your exit distance using 2x Average True Range.' } }] }),
+      };
+    };
+
+    const r1 = await chatWithAssistant({ message: 'Compare AAPL to any oversold tech names right now' });
+    expect(r1.mode).toBe('llm');
+    expect(r1.tickers).toEqual(['AAPL']);
+    expect(capturedContext.plannedBy).toBe('llm');
+    expect(capturedContext.toolsExecuted).toContain('stock:AAPL');
+    expect(capturedContext.toolsExecuted).toContain('screen:oversold');
+    expect(capturedContext.screen.results.length).toBeGreaterThanOrEqual(1);
+
+    const r2 = await chatWithAssistant({ message: 'Explain ATR stop in simple terms' });
+    expect(r2.mode).toBe('llm');
+    expect(r2.tickers).toEqual([]);
+    expect(capturedContext.toolsExecuted).toEqual([]);
+    expect(r2.reply).toContain('Average True Range');
+  });
+
   it('serves /api/assistant/status and /api/assistant/chat endpoints', async () => {
     const app = createApp();
     const invoke = (method, url, body = null) => new Promise((resolve, reject) => {

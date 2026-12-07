@@ -5,7 +5,8 @@
 import { q } from '../db.js';
 import { AppError, fmtUsd, normalizeTicker } from '../util.js';
 import { UNIVERSE, BENCHMARKS } from '../universe.js';
-import { getQuote, getStock } from './stock.js';
+import { getQuote, getStock, getBars, loadHistory } from './stock.js';
+import { sma, rsi } from './indicators.js';
 import { buildAnalytics, getMarketOverview } from './analytics.js';
 import { recommend } from './strategy.js';
 import { getSummary } from './portfolio.js';
@@ -14,7 +15,7 @@ import { listOrders } from './orders.js';
 import { getNews, getMarketNews, getPortfolioNews } from './news.js';
 import { getMarketLive } from './market.js';
 import { listBots } from './bots.js';
-import { llmConfigured, llmConfig, llmProvider, configureLlm, generateChatReply } from './llm.js';
+import { llmConfigured, llmConfig, llmProvider, configureLlm, planAssistantTools, generateChatReply } from './llm.js';
 
 const IGNORE_UPPER = new Set([
   'I', 'A', 'AN', 'THE', 'AND', 'OR', 'FOR', 'TO', 'IN', 'ON', 'AT', 'BY', 'OF', 'IS', 'IT',
@@ -151,12 +152,14 @@ function detectIntents(message, tickers) {
   const wantNews = /\b(news|nes|newz|headline\w*|sentiment|catalyst\w*|tone|moving|why|updates?|recent\w*|latest|ceo|announce\w*|jensen|huang|cook|musk|earnings)\b/.test(m);
   const wantMarket = /\b(market|regime|breadth|macro|mood|movers|sector|spy|s&p|overall)\b/.test(m);
   const wantBots = /\b(bot|bots|auto[- ]?trader|autotrader|algo|algos|leaderboard)\b/.test(m);
+  const wantScreen = !tickers.length && /\b(screen\w*|scan\w*|oversold|overbought|opportunities|top stocks|best stocks|strongest stocks|weakest stocks)\b/.test(m);
+  const screenFilter = /\boversold\b/.test(m) ? 'oversold' : /\b(bearish|weakest)\b/.test(m) ? 'bearish' : /\b(bullish|strongest|top|best)\b/.test(m) ? 'bullish' : 'all';
   const wantStrategy = /\b(strategy|strategies|backtest|advisor|recommend|rule|signal|best)\b/.test(m) || wantForecast;
   const wantStock = tickers.length > 0 && (/\b(price|quote|analy\w*|rsi|sma|ema|macd|adx|atr|support|resistance|stop|risk|beta|chart|look|check|how|tell|about|help|forecast|outlook|updates?|recent)\b/.test(m) || (!wantNews && !wantStrategy));
-  const isHelp = wantPlatformHelp || (/\b(help|guide|explain)\b/.test(m) && !tickers.length && !wantPortfolio && !wantNews && !wantMarket && !wantBots && !wantStrategy);
+  const isHelp = wantPlatformHelp || (/\b(help|guide|explain)\b/.test(m) && !tickers.length && !wantPortfolio && !wantNews && !wantMarket && !wantBots && !wantStrategy && !wantScreen);
 
   // If query is very short or generic without specific keyword, inspect portfolio + market
-  const fallbackOverview = !isHelp && !wantPortfolio && !wantNews && !wantMarket && !wantBots && !wantStrategy && !tickers.length;
+  const fallbackOverview = !isHelp && !wantPortfolio && !wantNews && !wantMarket && !wantBots && !wantStrategy && !wantScreen && !tickers.length;
   return {
     isHelp,
     wantPortfolio: wantPortfolio || fallbackOverview,
@@ -165,7 +168,71 @@ function detectIntents(message, tickers) {
     wantBots,
     wantStrategy,
     wantStock: wantStock || tickers.length > 0,
+    screenFilter: wantScreen ? screenFilter : null,
   };
+}
+
+function resolvePlannedTicker(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const upper = s.toUpperCase().replace(/[^A-Z0-9.-]/g, '');
+  if (KNOWN_MAP.has(upper) || getStock(upper)) return upper;
+  const fromExtract = extractTickers(s, null);
+  if (fromExtract.length) return fromExtract[0];
+  try {
+    return normalizeTicker(upper);
+  } catch {
+    return null;
+  }
+}
+
+async function screenUniverse(filter = 'all') {
+  const loaded = [];
+  const needLoad = [];
+  for (const u of UNIVERSE) {
+    const bars = getBars(u.ticker);
+    if (bars.length >= 60) loaded.push({ u, bars });
+    else needLoad.push(u);
+  }
+  if (loaded.length < 6) {
+    for (const u of needLoad.slice(0, Math.max(0, 10 - loaded.length))) {
+      try {
+        await loadHistory(u.ticker);
+        const bars = getBars(u.ticker);
+        if (bars.length >= 60) loaded.push({ u, bars });
+      } catch { /* skip */ }
+    }
+  }
+  const rows = loaded.map(({ u, bars }) => {
+    const close = bars.map((b) => b.close);
+    const px = close.at(-1);
+    const s50 = sma(close, 50).at(-1);
+    const r14 = rsi(close, 14).at(-1);
+    const ret20d = close.length > 21 ? px / close.at(-21) - 1 : null;
+    return {
+      ticker: u.ticker,
+      companyName: u.name,
+      sector: u.sector,
+      price: px,
+      rsi14: r14,
+      ret20d,
+      aboveSma50: s50 != null ? px >= s50 : null,
+    };
+  });
+  if (!rows.length) return [];
+  if (filter === 'oversold') {
+    return [...rows].filter((r) => r.rsi14 != null).sort((a, b) => a.rsi14 - b.rsi14).slice(0, 5);
+  }
+  if (filter === 'bearish') {
+    return [...rows].sort((a, b) => (a.ret20d ?? 0) - (b.ret20d ?? 0)).slice(0, 5);
+  }
+  if (filter === 'bullish') {
+    return [...rows].sort((a, b) => (b.ret20d ?? 0) - (a.ret20d ?? 0)).slice(0, 5);
+  }
+  const strong = [...rows].sort((a, b) => (b.ret20d ?? 0) - (a.ret20d ?? 0)).slice(0, 3);
+  const weak = [...rows].filter((r) => r.rsi14 != null).sort((a, b) => a.rsi14 - b.rsi14).slice(0, 3);
+  const seen = new Set();
+  return [...strong, ...weak].filter((r) => !seen.has(r.ticker) && seen.add(r.ticker));
 }
 
 export function assistantStatus() {
@@ -198,15 +265,86 @@ export async function chatWithAssistant({
   const prompt = String(message || '').trim();
   if (!prompt) throw new AppError('Message cannot be empty');
 
-  const tickers = extractTickers(prompt, activeTicker);
-  const intents = detectIntents(prompt, tickers);
+  let tickers = [];
+  let perTickerFlags = new Map();
+  let intents = null;
+  let plannedBy = 'rules';
+
+  if (useLlm && llmConfigured()) {
+    try {
+      const plan = await planAssistantTools(prompt, { activeTicker, activeView }, history);
+      const nextIntents = {
+        isHelp: false,
+        wantPortfolio: false,
+        wantNews: false,
+        wantMarket: false,
+        wantBots: false,
+        wantStrategy: false,
+        wantStock: false,
+        screenFilter: null,
+      };
+      for (const t of plan.tools) {
+        const name = String(t.name || '').toLowerCase();
+        if (name === 'stock') {
+          const sym = resolvePlannedTicker(t.ticker || activeTicker);
+          if (sym) {
+            if (!tickers.includes(sym)) tickers.push(sym);
+            perTickerFlags.set(sym, { news: Boolean(t.news ?? true), strategy: Boolean(t.strategy ?? true) });
+            nextIntents.wantStock = true;
+            if (t.news) nextIntents.wantNews = true;
+            if (t.strategy) nextIntents.wantStrategy = true;
+          }
+        } else if (name === 'portfolio') {
+          nextIntents.wantPortfolio = true;
+        } else if (name === 'market') {
+          nextIntents.wantMarket = true;
+        } else if (name === 'news') {
+          const sym = t.ticker ? resolvePlannedTicker(t.ticker) : null;
+          if (sym && !tickers.includes(sym)) {
+            tickers.push(sym);
+            perTickerFlags.set(sym, { news: true, strategy: false });
+          }
+          nextIntents.wantNews = true;
+        } else if (name === 'bots') {
+          nextIntents.wantBots = true;
+        } else if (name === 'screen') {
+          const f = String(t.filter || 'all').toLowerCase();
+          nextIntents.screenFilter = ['oversold', 'bullish', 'bearish', 'all'].includes(f) ? f : 'all';
+        }
+      }
+      tickers = tickers.slice(0, 4);
+      intents = nextIntents;
+      plannedBy = 'llm';
+    } catch {
+      // Fallback to rule/fuzzy extraction if planner fails or non-JSON test mock replies
+    }
+  }
+
+  if (!intents) {
+    tickers = extractTickers(prompt, activeTicker);
+    intents = detectIntents(prompt, tickers);
+  }
+
   const chips = [];
   const actions = [];
   const sections = [];
-  const contextPacket = { activeView, portfolio: null, stocks: [], news: null, market: null, bots: null };
+  const toolsExecuted = [];
+  const contextPacket = {
+    activeView,
+    activeTicker,
+    plannedBy,
+    toolsExecuted,
+    portfolio: null,
+    stocks: [],
+    news: null,
+    market: null,
+    bots: null,
+    screen: null,
+  };
 
   // 1. Portfolio context
   if (intents.wantPortfolio && portfolioId != null) {
+    toolsExecuted.push('portfolio');
     try {
       const pfId = Number(portfolioId);
       const s = getSummary(pfId);
@@ -257,6 +395,8 @@ export async function chatWithAssistant({
 
   // 2. Stock analytics / strategy / news context
   for (const ticker of tickers) {
+    toolsExecuted.push(`stock:${ticker}`);
+    const tFlags = perTickerFlags.get(ticker) || { news: intents.wantNews, strategy: intents.wantStrategy || tickers.length === 1 };
     let stockObj = { ticker };
     try {
       const a = await buildAnalytics(ticker, { portfolioId: portfolioId ?? undefined });
@@ -299,7 +439,7 @@ export async function chatWithAssistant({
         lines.push(`- **Desk Position**: ${a.position.shares} sh (${fmtUsd(a.position.marketValue)}, unrealized ${fmtUsd(a.position.unrealizedPnl)})`);
       }
 
-      if (intents.wantStrategy || tickers.length === 1) {
+      if (tFlags.strategy) {
         try {
           const rec = await recommend(ticker, 1, 'MEDIUM');
           if (rec.best) {
@@ -321,7 +461,7 @@ export async function chatWithAssistant({
       }
     }
 
-    if (intents.wantNews) {
+    if (tFlags.news) {
       try {
         const n = await getNews(ticker);
         if (n.available && n.items.length) {
@@ -347,6 +487,7 @@ export async function chatWithAssistant({
 
   // 3. Portfolio or Market news when no specific ticker was named
   if (intents.wantNews && !tickers.length) {
+    toolsExecuted.push('news');
     try {
       const n = portfolioId != null ? await getPortfolioNews(portfolioId) : await getMarketNews();
       if (n.items?.length) {
@@ -363,6 +504,7 @@ export async function chatWithAssistant({
 
   // 4. Market Regime / Live Feed context
   if (intents.wantMarket) {
+    toolsExecuted.push('market');
     try {
       const [ov, live] = await Promise.all([
         getMarketOverview().catch(() => null),
@@ -389,6 +531,7 @@ export async function chatWithAssistant({
 
   // 5. Auto-traders context
   if (intents.wantBots) {
+    toolsExecuted.push('bots');
     try {
       const b = listBots();
       contextPacket.bots = { enabled: b.enabled, count: b.bots.length, leader: b.bots[0]?.name ?? null, leaderReturn: b.bots[0]?.totalReturn ?? 0 };
@@ -399,7 +542,27 @@ export async function chatWithAssistant({
     } catch { /* ignore */ }
   }
 
-  // 6. Platform guide / help
+  // 6. Screener / Scanner discovery
+  if (intents.screenFilter) {
+    toolsExecuted.push(`screen:${intents.screenFilter}`);
+    try {
+      const picks = await screenUniverse(intents.screenFilter);
+      contextPacket.screen = { filter: intents.screenFilter, results: picks };
+      if (picks.length) {
+        const listLines = picks.map((p) => `- **${p.ticker}** (${fmtUsd(p.price)}, RSI ${p.rsi14?.toFixed(1) ?? '—'}, 20d ${pctStr(p.ret20d)})`).join('\n');
+        sections.push(`**Universe Scan (${intents.screenFilter.toUpperCase()})**:\n${listLines}`);
+        for (const p of picks.slice(0, 3)) {
+          chips.push({ label: p.ticker, value: `RSI ${p.rsi14?.toFixed(0) ?? '—'} (${pctStr(p.ret20d)})`, tone: (p.ret20d ?? 0) >= 0 ? 'pos' : 'neg' });
+          actions.push({ label: `${p.ticker} Terminal`, view: 'research', ticker: p.ticker });
+        }
+      } else {
+        sections.push('No screened stocks met the threshold from cached history.');
+      }
+      actions.push({ label: 'Open Screener', view: 'suggestions' });
+    } catch { /* ignore */ }
+  }
+
+  // 7. Platform guide / help
   if (intents.isHelp) {
     sections.push(
       '**Desk Capabilities**: Ask about any ticker (`"Analyze NVDA"`, `"AAPL strategy & news"`), your portfolio (`"Summarize my portfolio risk"`), market breadth (`"What is the market regime?"`), or auto-traders (`"How are the bots doing?"`). ' +

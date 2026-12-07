@@ -104,6 +104,27 @@ async function callChatCompletion(body) {
   return res;
 }
 
+async function callJsonCompletion(messages, maxTokens) {
+  const payload = {
+    model: llmConfig.model,
+    temperature: 0,
+    ...(maxTokens ? { max_tokens: maxTokens } : {}),
+    response_format: { type: 'json_object' },
+    messages,
+  };
+  let res = await callChatCompletion(payload);
+  // Some OpenAI-compatible endpoints (including certain NVIDIA NIM models) reject response_format.
+  if ((res.status === 400 || res.status === 422) && payload.response_format) {
+    const { response_format, ...withoutFormat } = payload;
+    res = await callChatCompletion(withoutFormat);
+  }
+  if (!res.ok) throw new Error(`LLM HTTP ${res.status}`);
+  const json = await res.json();
+  const content = json?.choices?.[0]?.message?.content;
+  if (!content) throw new Error('LLM returned no content');
+  return parseContent(content);
+}
+
 export async function generateBriefJson(facts, context = {}) {
   if (!llmConfigured()) throw new Error('LLM not configured');
   const packet = {
@@ -119,47 +140,61 @@ export async function generateBriefJson(facts, context = {}) {
       source: f.source,
     })),
   };
-  const payload = {
-    model: llmConfig.model,
-    temperature: 0,
-    response_format: { type: 'json_object' },
-    messages: [
-      { role: 'system', content: SYSTEM_PROMPT },
-      { role: 'user', content: JSON.stringify(packet) },
-    ],
-  };
-  let res = await callChatCompletion(payload);
-  // Some OpenAI-compatible endpoints (including certain NVIDIA NIM models) reject response_format.
-  if ((res.status === 400 || res.status === 422) && payload.response_format) {
-    const { response_format, ...withoutFormat } = payload;
-    res = await callChatCompletion(withoutFormat);
-  }
-  if (!res.ok) throw new Error(`LLM HTTP ${res.status}`);
-  const json = await res.json();
-  const content = json?.choices?.[0]?.message?.content;
-  if (!content) throw new Error('LLM returned no content');
-  return { candidate: parseContent(content), model: llmConfig.model };
+  const candidate = await callJsonCompletion([
+    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'user', content: JSON.stringify(packet) },
+  ]);
+  return { candidate, model: llmConfig.model };
 }
 
-const CHAT_SYSTEM_PROMPT = `You are Paper Trader Desk Assistant, a sharp institutional equity trading desk analyst.
-Answer the user's question directly, structured cleanly with bold section headers and concise bullet points (- ).
-Use ONLY the computed facts provided in Context. Never invent prices, percentages, statistics, or news items.
-Highlight what matters cleanly in ~180-220 words max: price/change, trend regime (vs SMA50/SMA200), composite setup, momentum (RSI), key levels (ATR stop, support/resistance), recent headlines/sentiment if present, strategy signal, and portfolio exposure if present.
-Never give buy/sell advice or guaranteed targets. End stock/strategy notes with one short informational disclaimer line.`;
+const PLANNER_SYSTEM_PROMPT = `You are the NLU tool-routing planner for Paper Trader Desk Assistant.
+Inspect the full conversation (prior turns + latest message) and context, then return ONLY valid JSON:
+{"tools":[...]}
+Available read-only tools:
+- {"name":"stock","ticker":"SYM","news":true,"strategy":true} -> live price, technicals, strategy signal & latest headlines for any company/ticker/CEO (resolve names, follow-ups like "it"/"this stock", CEOs like Jensen Huang->NVDA, and typos like "ndvia"->"NVDA")
+- {"name":"portfolio"} -> active portfolio holdings, equity, cash, P&L, beta, Sharpe, drawdown, working orders
+- {"name":"market"} -> market regime, breadth, advancers/decliners, sector performance
+- {"name":"news","scope":"market|portfolio"} -> general market or portfolio-wide headlines
+- {"name":"bots"} -> algorithmic auto-traders leaderboard and performance
+- {"name":"screen","filter":"oversold|bullish|bearish|all"} -> scan stocks in the universe for oversold bounces, bullish setups, or bearish trends
+Rules:
+- Whenever the user asks to find, scan, screen, rank, or ask which stocks look oversold/bullish/bearish right now, ALWAYS call {"name":"screen","filter":"oversold|bullish|bearish|all"}.
+- Whenever the user asks about any stock, company, CEO, portfolio, market regime, news, or bots, ALWAYS call the matching live tool(s).
+- Return {"tools":[]} ONLY for pure educational definitions (e.g., "what is ATR stop?") or platform shortcut/order-type questions needing no live data.`;
 
-export async function generateChatReply(userMessage, contextPacket, history = []) {
-  if (!llmConfigured()) throw new Error('LLM not configured');
-  const recent = Array.isArray(history)
+function sanitizeHistory(history) {
+  return Array.isArray(history)
     ? history.slice(-6).filter((m) => m && ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
         .map((m) => ({ role: m.role, content: m.content.slice(0, 600) }))
     : [];
+}
+
+export async function planAssistantTools(userMessage, context = {}, history = []) {
+  if (!llmConfigured()) throw new Error('LLM not configured');
+  const ctxLine = `Context hints: activeTicker=${context.activeTicker || 'none'}, activeView=${context.activeView || 'dashboard'}`;
+  const parsed = await callJsonCompletion([
+    { role: 'system', content: `${PLANNER_SYSTEM_PROMPT}\n${ctxLine}` },
+    ...sanitizeHistory(history),
+    { role: 'user', content: String(userMessage).slice(0, 800) },
+  ], 220);
+  const tools = Array.isArray(parsed?.tools) ? parsed.tools.filter((t) => t && typeof t.name === 'string') : [];
+  return { tools: tools.slice(0, 6), model: llmConfig.model };
+}
+
+const CHAT_SYSTEM_PROMPT = `You are Paper Trader Desk Assistant, a knowledgeable, natural conversational equity trading desk analyst.
+Respond directly and naturally to what the user actually asked—comparisons, news catalysts, forecasts/outlooks, portfolio diagnostics, universe scans, follow-up questions, or educational finance concepts. Avoid rigid copy-paste templates.
+Ground every price, percentage, indicator, holding, and headline strictly in the facts provided inside Context; never invent figures or news items. If a requested ticker/news item had no data, say so plainly. If toolsExecuted is empty (e.g., an educational or platform question), answer clearly without inventing market numbers.
+Keep formatting crisp (short headings/bullets where useful, ~220 words max). Never issue direct buy/sell commands or guaranteed price targets. Add a brief informational caveat only when discussing stocks, portfolios, or strategies.`;
+
+export async function generateChatReply(userMessage, contextPacket, history = []) {
+  if (!llmConfigured()) throw new Error('LLM not configured');
   const res = await callChatCompletion({
     model: llmConfig.model,
-    temperature: 0.2,
+    temperature: 0.35,
     max_tokens: 750,
     messages: [
       { role: 'system', content: `${CHAT_SYSTEM_PROMPT}\nContext:\n${JSON.stringify(contextPacket)}` },
-      ...recent,
+      ...sanitizeHistory(history),
       { role: 'user', content: String(userMessage).slice(0, 800) },
     ],
   });
