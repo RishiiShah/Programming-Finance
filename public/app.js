@@ -1062,13 +1062,35 @@ views.strategy = async () => {
   run($('#stratForm button'));
 };
 
-// RSI panel: RSI 14 (classic 30/70), RSI 21 (35/65 bands) and the slow RSI 51 momentum line.
+// RSI panel shows crisp RSI 14 by default; RSI 21 and 51 stay toggleable via legend.
 function rsiDatasets(ch, ds) {
   return [
-    ds('RSI 14', ch.rsi, sc(4)),
-    ds('RSI 21', ch.rsi21, sc(3), { borderWidth: 1.2 }),
-    ds('RSI 51', ch.rsi51, sc(2), { borderWidth: 1.5, borderDash: [5, 3] }),
+    ds('RSI 14', ch.rsi, sc(4), { borderWidth: 1.8 }),
+    ds('RSI 21', ch.rsi21, sc(3), { borderWidth: 1.2, hidden: true }),
+    ds('RSI 51', ch.rsi51, sc(2), { borderWidth: 1.4, borderDash: [5, 3], hidden: true }),
   ];
+}
+
+function wireOverlayToggles(barEl, chartInst, groups) {
+  if (!barEl || !chartInst) return;
+  barEl.innerHTML = groups.map((g) => `<button type="button" class="overlay-pill ${g.on ? 'on' : ''}" data-ov="${g.id}">${esc(g.label)}</button>`).join('');
+  const sync = () => {
+    for (const g of groups) {
+      for (const name of g.labels) {
+        const ds = chartInst.data.datasets.find((d) => d.label === name);
+        if (ds) ds.hidden = !g.on;
+      }
+    }
+    chartInst.update('none');
+  };
+  sync();
+  barEl.querySelectorAll('[data-ov]').forEach((btn) => btn.addEventListener('click', () => {
+    const g = groups.find((x) => x.id === btn.dataset.ov);
+    if (!g) return;
+    g.on = !g.on;
+    btn.classList.toggle('on', g.on);
+    sync();
+  }));
 }
 
 function renderStrategy(rec, ch) {
@@ -1119,9 +1141,15 @@ function renderStrategy(rec, ch) {
         </label>
       </div>
       <p class="note" style="margin:6px 0 10px">Indicator panel recomputed on ${state.chartInterval.toLowerCase()} bars (resampled from daily OHLCV); the recommendation above is backtested on daily bars.</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${Object.values(ch.signals).map((x) => `<span class="muted" style="font-size:12px">${esc(x.label)} ${pill(x.signal)}</span>`).join('')}</div>
-      <div class="chart-box"><canvas id="priceChart"></canvas></div>
-      <div class="chart-box short"><canvas id="rsiChart"></canvas></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <div class="overlay-pills" id="stratOverlayBar"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">${Object.values(ch.signals).map((x) => `<span class="muted" style="font-size:11.5px">${esc(x.label)} ${pill(x.signal)}</span>`).join('')}</div>
+      </div>
+      <div class="chart-box" style="height:270px"><canvas id="priceChart"></canvas></div>
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--rule)">
+        <div class="study-head"><span>RSI (14) Momentum</span><span class="muted" style="font-weight:500">Click legend to toggle RSI 21 / 51</span></div>
+        <div class="chart-box short"><canvas id="rsiChart"></canvas></div>
+      </div>
     </section>
     ${state.newsEnabled ? `
     <section class="card" style="margin-top:16px">
@@ -1158,26 +1186,36 @@ function renderStrategy(rec, ch) {
     options: baseChartOptions({ plugins: { legend: { display: Boolean(rec.costComparison) }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${c.parsed.y.toFixed(1)}%` } } } }),
   });
   const ds = (label, data, color, extra = {}) => ({ label, data, borderColor: color, backgroundColor: color, pointRadius: 0, borderWidth: 1.5, spanGaps: true, ...extra });
-  chart($('#priceChart'), {
+  const stratPriceChart = chart($('#priceChart'), {
     type: 'line',
     data: {
       labels: ch.dates,
       datasets: [
-        ds('Close', ch.close, css('--ink')),
+        ds('Close', ch.close, css('--ink'), { borderWidth: 2 }),
         ds('SMA 21', ch.sma21, sc(7), { borderWidth: 1.2 }),
         ds('SMA 51', ch.sma51, sc(5), { borderWidth: 1.2 }),
         ds('SMA 50', ch.sma50, sc(3)),
         ds('SMA 200', ch.sma200, sc(2)),
-        ds('Bollinger upper', ch.bbUpper, css('--line'), { borderDash: [4, 3], borderWidth: 1 }),
-        ds('Bollinger lower', ch.bbLower, css('--line'), { borderDash: [4, 3], borderWidth: 1 }),
+        ds('Bollinger upper', ch.bbUpper, css('--ink-3'), { borderDash: [4, 3], borderWidth: 1 }),
+        ds('Bollinger lower', ch.bbLower, css('--ink-3'), { borderDash: [4, 3], borderWidth: 1 }),
       ],
     },
-    options: baseChartOptions(),
+    options: baseChartOptions({
+      scales: {
+        x: { ticks: { color: css('--ink-3'), maxTicksLimit: 8, maxRotation: 0 }, grid: { display: false } },
+        y: { position: 'right', ticks: { color: css('--ink-3') }, grid: { color: css('--line') } },
+      },
+    }),
   });
+  wireOverlayToggles($('#stratOverlayBar'), stratPriceChart, [
+    { id: 'smaLong', label: 'SMA 50/200', labels: ['SMA 50', 'SMA 200'], on: true },
+    { id: 'smaShort', label: 'SMA 21/51', labels: ['SMA 21', 'SMA 51'], on: false },
+    { id: 'bb', label: 'Bollinger', labels: ['Bollinger upper', 'Bollinger lower'], on: false },
+  ]);
   chart($('#rsiChart'), {
     type: 'line',
     data: { labels: ch.dates, datasets: rsiDatasets(ch, ds) },
-    options: baseChartOptions({ scales: { x: { display: false }, y: { min: 0, max: 100, ticks: { stepSize: 30, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
+    options: baseChartOptions({ scales: { x: { display: false }, y: { position: 'right', min: 0, max: 100, ticks: { stepSize: 30, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
   });
 
   // Recompute the indicator panel on DAILY / WEEKLY / MONTHLY bars (Report #1, 2.4).
@@ -1538,8 +1576,9 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
       <div class="stack">
         <section class="panel">
           <div class="panel-head">
-            <span class="panel-title">${esc(a.ticker)} Price &amp; Trader Overlays</span>
+            <span class="panel-title">${esc(a.ticker)} Price Action</span>
             <div class="panel-tools">
+              <div class="overlay-pills" id="researchOverlayBar"></div>
               <span class="muted mono" style="font-size:11px">${esc(a.historyFrom)} → ${esc(a.historyTo)}</span>
               <div class="tabs" id="researchIntervalTabs" role="tablist">
                 ${['DAILY', 'WEEKLY', 'MONTHLY'].map((iv) => `<button type="button" class="tab-btn ${iv === state.chartInterval ? 'active' : ''}" data-rinterval="${iv}">${iv[0]}</button>`).join('')}
@@ -1547,13 +1586,41 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
             </div>
           </div>
           <div class="panel-body">
-            <div class="chart-box" style="height:280px"><canvas id="researchPriceChart"></canvas></div>
-            <div class="grid two" style="margin-top:10px">
-              <div class="chart-box short"><canvas id="researchRsiChart"></canvas></div>
-              <div class="chart-box short"><canvas id="researchMacdChart"></canvas></div>
-              <div class="chart-box short"><canvas id="researchStochChart"></canvas></div>
-              <div class="chart-box short"><canvas id="researchObvChart"></canvas></div>
-              <div class="chart-box short"><canvas id="researchAdxChart"></canvas></div>
+            <div class="chart-box" style="height:310px"><canvas id="researchPriceChart"></canvas></div>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Technical Studies</span>
+            <div class="panel-tools">
+              <div class="tabs" id="researchStudyTabs" role="tablist">
+                ${[['rsi', 'RSI'], ['macd', 'MACD'], ['stoch', 'Stoch'], ['obv', 'OBV'], ['adx', 'ADX'], ['all', 'All']].map(([id, lbl]) =>
+                  `<button type="button" class="tab-btn ${(state.studyTab || 'rsi') === id ? 'active' : ''}" data-studytab="${id}">${lbl}</button>`).join('')}
+              </div>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="study-grid" id="researchStudyGrid">
+              <div class="study-card" data-study="rsi">
+                <div class="study-head"><span>Momentum · RSI (14)</span><span class="mono">${num(a.indicators.rsi14, 1)}</span></div>
+                <div class="chart-box study"><canvas id="researchRsiChart"></canvas></div>
+              </div>
+              <div class="study-card" data-study="macd">
+                <div class="study-head"><span>Impulse · MACD Histogram</span><span class="mono ${signCls(a.indicators.macdHist)}">${num(a.indicators.macdHist, 3)}</span></div>
+                <div class="chart-box study"><canvas id="researchMacdChart"></canvas></div>
+              </div>
+              <div class="study-card" data-study="stoch">
+                <div class="study-head"><span>Oscillator · Stochastic %K / %D</span><span class="mono">${num(a.indicators.stochK, 1)} / ${num(a.indicators.stochD, 1)}</span></div>
+                <div class="chart-box study"><canvas id="researchStochChart"></canvas></div>
+              </div>
+              <div class="study-card" data-study="obv">
+                <div class="study-head"><span>Volume · On-Balance Volume</span><span class="mono">${num(a.indicators.obvSlope, 0)}</span></div>
+                <div class="chart-box study"><canvas id="researchObvChart"></canvas></div>
+              </div>
+              <div class="study-card" data-study="adx">
+                <div class="study-head"><span>Trend Strength · ADX / +DI / −DI</span><span class="mono">${num(a.indicators.adx14, 1)}</span></div>
+                <div class="chart-box study"><canvas id="researchAdxChart"></canvas></div>
+              </div>
             </div>
           </div>
         </section>
@@ -1674,7 +1741,7 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
     </div>`;
 
   const ds = (label, data, color, extra = {}) => ({ label, data, borderColor: color, backgroundColor: color, pointRadius: 0, borderWidth: 1.5, spanGaps: true, ...extra });
-  chart($('#researchPriceChart'), {
+  const researchPrice = chart($('#researchPriceChart'), {
     type: 'line',
     data: {
       labels: chartData.dates,
@@ -1684,39 +1751,64 @@ function renderResearch(a, chartData, params, portfolioRisk, sectorScenario) {
         ds('SMA 51', chartData.sma51, sc(5), { borderWidth: 1.2 }),
         ds('SMA 50', chartData.sma50, sc(3)),
         ds('SMA 200', chartData.sma200, sc(2)),
-        ds('Bollinger upper', chartData.bbUpper, css('--line'), { borderDash: [3, 3], borderWidth: 1 }),
-        ds('Bollinger lower', chartData.bbLower, css('--line'), { borderDash: [3, 3], borderWidth: 1 }),
+        ds('Bollinger upper', chartData.bbUpper, css('--ink-3'), { borderDash: [3, 3], borderWidth: 1 }),
+        ds('Bollinger lower', chartData.bbLower, css('--ink-3'), { borderDash: [3, 3], borderWidth: 1 }),
         ds('Donchian high', chartData.donchianHigh, sc(4), { borderDash: [4, 3], borderWidth: 1 }),
         ds('Donchian low', chartData.donchianLow, sc(4), { borderDash: [4, 3], borderWidth: 1 }),
-        ds('VWAP 20', chartData.vwap, sc(5), { borderDash: [2, 2], borderWidth: 1 }),
+        ds('VWAP 20', chartData.vwap, sc(6), { borderDash: [2, 2], borderWidth: 1.2 }),
       ],
     },
-    options: baseChartOptions(),
+    options: baseChartOptions({
+      scales: {
+        x: { ticks: { color: css('--ink-3'), maxTicksLimit: 8, maxRotation: 0 }, grid: { display: false } },
+        y: { position: 'right', ticks: { color: css('--ink-3') }, grid: { color: css('--line') } },
+      },
+    }),
   });
+  wireOverlayToggles($('#researchOverlayBar'), researchPrice, [
+    { id: 'smaLong', label: 'SMA 50/200', labels: ['SMA 50', 'SMA 200'], on: true },
+    { id: 'smaShort', label: 'SMA 21/51', labels: ['SMA 21', 'SMA 51'], on: false },
+    { id: 'bb', label: 'Bollinger', labels: ['Bollinger upper', 'Bollinger lower'], on: false },
+    { id: 'donchian', label: 'Donchian', labels: ['Donchian high', 'Donchian low'], on: false },
+    { id: 'vwap', label: 'VWAP', labels: ['VWAP 20'], on: false },
+  ]);
+  const studyGrid = $('#researchStudyGrid');
+  const applyStudyTab = (tab) => {
+    state.studyTab = tab;
+    main.querySelectorAll('[data-studytab]').forEach((b) => b.classList.toggle('active', b.dataset.studytab === tab));
+    studyGrid?.querySelectorAll('[data-study]').forEach((card) => {
+      card.hidden = tab !== 'all' && card.dataset.study !== tab;
+    });
+    if (studyGrid) studyGrid.style.gridTemplateColumns = tab === 'all' ? '' : '1fr';
+  };
+  applyStudyTab(state.studyTab || 'rsi');
+  main.querySelectorAll('[data-studytab]').forEach((btn) =>
+    btn.addEventListener('click', () => applyStudyTab(btn.dataset.studytab)),
+  );
   chart($('#researchRsiChart'), {
     type: 'line',
     data: { labels: chartData.dates, datasets: rsiDatasets(chartData, ds) },
-    options: baseChartOptions({ scales: { x: { display: false }, y: { min: 0, max: 100, ticks: { stepSize: 30, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
+    options: baseChartOptions({ scales: { x: { display: false }, y: { position: 'right', min: 0, max: 100, ticks: { stepSize: 30, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
   });
   chart($('#researchMacdChart'), {
     type: 'bar',
     data: { labels: chartData.dates, datasets: [{ label: 'MACD hist', data: chartData.macdHist, backgroundColor: chartData.macdHist.map((v) => (v == null ? 'transparent' : v >= 0 ? css('--pos') : css('--neg'))) }] },
-    options: baseChartOptions({ plugins: { legend: { display: false } } }),
+    options: baseChartOptions({ plugins: { legend: { display: false } }, scales: { x: { display: false }, y: { position: 'right', ticks: { color: css('--ink-3') }, grid: { color: css('--line') } } } }),
   });
   chart($('#researchStochChart'), {
     type: 'line',
     data: { labels: chartData.dates, datasets: [ds('%K', chartData.stochK, sc(3)), ds('%D', chartData.stochD, sc(2))] },
-    options: baseChartOptions({ scales: { x: { display: false }, y: { min: 0, max: 100, ticks: { stepSize: 25, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
+    options: baseChartOptions({ scales: { x: { display: false }, y: { position: 'right', min: 0, max: 100, ticks: { stepSize: 25, color: css('--ink-3') }, grid: { color: css('--line') } } } }),
   });
   chart($('#researchObvChart'), {
     type: 'line',
-    data: { labels: chartData.dates, datasets: [ds('OBV', chartData.obv, sc(5), { fill: true, backgroundColor: css('--sell-bg') })] },
-    options: baseChartOptions({ plugins: { legend: { display: false } } }),
+    data: { labels: chartData.dates, datasets: [ds('OBV', chartData.obv, sc(5), { fill: 'start', backgroundColor: (ctx) => areaGradient(ctx.chart, sc(5), css('--pen-soft')) })] },
+    options: baseChartOptions({ plugins: { legend: { display: false } }, scales: { x: { display: false }, y: { position: 'right', ticks: { color: css('--ink-3') }, grid: { color: css('--line') } } } }),
   });
   chart($('#researchAdxChart'), {
     type: 'line',
     data: { labels: chartData.dates, datasets: [ds('ADX', chartData.adx, sc(4)), ds('+DI', chartData.plusDI, css('--pos')), ds('−DI', chartData.minusDI, css('--neg'))] },
-    options: baseChartOptions(),
+    options: baseChartOptions({ scales: { x: { display: false }, y: { position: 'right', ticks: { color: css('--ink-3') }, grid: { color: css('--line') } } } }),
   });
   wireSectorStress(params.portfolioId);
   wireSymbolLinks($('#researchOut'));

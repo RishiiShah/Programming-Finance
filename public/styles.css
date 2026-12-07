@@ -533,8 +533,23 @@ td.num, th.num { text-align: right; }
 .news-summary-box { background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius-sm); padding: 9px 11px; margin-bottom: 10px; }
 
 /* ---------- charts & empty ---------- */
-.chart-box { position: relative; height: 245px; }
-.chart-box.short { height: 150px; }
+.chart-box { position: relative; height: 260px; }
+.chart-box.short { height: 170px; }
+.chart-box.study { height: 225px; }
+.overlay-pills { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.overlay-pill {
+  min-height: 22px; padding: 2px 8px; border-radius: var(--radius-sm); font: 600 10.5px var(--mono);
+  background: var(--paper); color: var(--ink-3); border: 1px solid var(--rule); cursor: pointer;
+}
+.overlay-pill:hover { color: var(--ink); border-color: var(--rule-strong); background: var(--sheet-3); }
+.overlay-pill.on { color: var(--pen); border-color: rgba(245, 158, 11, 0.45); background: var(--pen-soft); }
+.study-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; }
+.study-card { background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); padding: 10px 12px; }
+.study-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px;
+  font: 700 10.5px/1 var(--mono); text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-2);
+}
+.study-card[hidden] { display: none !important; }
 .empty { color: var(--ink-3); padding: 16px; text-align: center; border: 1px dashed var(--rule); border-radius: var(--radius); background: var(--paper); font-size: 12px; }
 
 /* ---------- research terminal ---------- */
