@@ -495,10 +495,37 @@ function updateDashboardKpis(s, hist) {
   }
 }
 
-// The equity line turns red while the portfolio is below its starting cash.
-const equityColors = (equity, initial) => equity < initial
-  ? { borderColor: css('--neg'), backgroundColor: css('--sell-bg'), pointBackgroundColor: css('--neg'), pointBorderColor: css('--neg') }
-  : { borderColor: css('--accent'), backgroundColor: css('--accent-soft'), pointBackgroundColor: css('--accent'), pointBorderColor: css('--accent') };
+function rgba(hex, alpha) {
+  const clean = String(hex || '').trim().replace('#', '');
+  if (clean.length !== 6) return `rgba(16, 185, 129, ${alpha})`;
+  const n = parseInt(clean, 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+function areaGradient(chartInst, colorHex, fallbackBg) {
+  const { ctx, chartArea } = chartInst || {};
+  if (!ctx || !chartArea) return fallbackBg;
+  const g = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+  g.addColorStop(0, rgba(colorHex, 0.34));
+  g.addColorStop(0.75, rgba(colorHex, 0.08));
+  g.addColorStop(1, rgba(colorHex, 0));
+  return g;
+}
+
+// Entire equity curve & vertical area fade are green when overall equity >= initial capital, red when below.
+const equityColors = (equity, initial) => {
+  const inLoss = equity < initial;
+  const stroke = inLoss ? css('--neg') : css('--pos');
+  const tint = inLoss ? css('--sell-bg') : css('--buy-bg');
+  return {
+    borderColor: stroke,
+    backgroundColor: (ctx) => areaGradient(ctx.chart, stroke, tint),
+    pointBackgroundColor: stroke,
+    pointBorderColor: stroke,
+    fill: 'start',
+    segment: undefined,
+  };
+};
 
 function drawdownSeries(hist) {
   let peak = 0;
@@ -518,7 +545,11 @@ function updateDashboardCharts(s, hist) {
       eq.data.datasets[0].label = 'Drawdown %';
       eq.data.datasets[0].data = drawdownSeries(hist);
       eq.data.datasets[0].borderColor = css('--neg');
-      eq.data.datasets[0].backgroundColor = css('--sell-bg');
+      eq.data.datasets[0].backgroundColor = (ctx) => areaGradient(ctx.chart, css('--neg'), css('--sell-bg'));
+      eq.data.datasets[0].pointBackgroundColor = css('--neg');
+      eq.data.datasets[0].pointBorderColor = css('--neg');
+      eq.data.datasets[0].fill = 'start';
+      eq.data.datasets[0].segment = undefined;
       eq.data.datasets[1].data = hist.map(() => 0);
       eq.data.datasets[1].label = 'Peak (0%)';
       eq.options.plugins.tooltip.callbacks.label = (c) => `${c.dataset.label}: ${Number(c.parsed.y).toFixed(2)}%`;
@@ -761,16 +792,16 @@ views.dashboard = async () => {
       data: {
         labels: hist.map((p) => label(p.at)),
         datasets: [
-          { label: 'Equity', data: hist.map((p) => p.equity), ...equityColors(s.totalEquity, s.initialCash), borderWidth: 2, pointRadius: hist.length < 30 ? 2 : 0, tension: 0.2, fill: true },
-          { label: 'Initial', data: hist.map(() => s.initialCash), borderColor: css('--ink-3'), borderDash: [4, 4], borderWidth: 1, pointRadius: 0 },
+          { label: 'Equity', data: hist.map((p) => p.equity), ...equityColors(s.totalEquity, s.initialCash), borderWidth: 2, pointRadius: hist.length < 30 ? 2 : 0, tension: 0.25 },
+          { label: 'Initial', data: hist.map(() => s.initialCash), borderColor: css('--ink-3'), borderDash: [4, 4], borderWidth: 1, pointRadius: 0, fill: false },
         ],
       },
       options: baseChartOptions({
         scales: {
-          x: { ticks: { color: css('--ink-3'), maxTicksLimit: 6, maxRotation: 0 }, grid: { display: false } },
-          y: { ticks: { color: css('--ink-3') }, grid: { color: css('--line') } },
+          x: { ticks: { color: css('--ink-3'), maxTicksLimit: 6, maxRotation: 0 }, grid: { color: 'rgba(161, 161, 170, 0.08)' } },
+          y: { position: 'right', ticks: { color: css('--ink-3') }, grid: { color: 'rgba(161, 161, 170, 0.08)' } },
         },
-        plugins: { legend: { labels: { color: css('--ink-3'), boxWidth: 10 } }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${usd(c.parsed.y)}` } } },
+        plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${usd(c.parsed.y)}` } } },
       }),
     });
   }
@@ -2410,10 +2441,11 @@ function renderSimulation(r) {
   <section class="card" style="margin-top:16px"><h2>Trade ledger</h2>
     ${r.trades.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Signal date</th><th>Side</th><th class="num">Shares</th><th class="num">Price</th><th class="num">Cost</th><th class="num">Cash after</th><th class="num">Realized P&amp;L</th><th>Reason</th></tr></thead><tbody>${r.trades.map(t => `<tr><td>${esc(t.date)}</td><td>${esc(t.signalDate ?? 'Protective exit')}</td><td>${pill(t.side)}</td><td class="num">${t.quantity}</td><td class="num">${usd(t.price)}</td><td class="num">${usd(t.fee)}</td><td class="num">${usd(t.cashAfter)}</td><td class="num ${signCls(t.realizedPnl)}">${usd(t.realizedPnl)}</td><td>${esc(t.reason)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">No fills under these settings. Try another period or strategy; the simulator does not fabricate trades.</p>'}
   </section>`;
+  const simColor = s.totalReturn >= 0 ? css('--pos') : css('--neg');
   chart($('#simulationEquity'), {
     type: 'line',
     data: { labels: r.equity.map(p => p.date), datasets: [
-      { label: 'Strategy equity', data: r.equity.map(p => p.equity), borderColor: css('--accent'), pointRadius: 0 },
+      { label: 'Strategy equity', data: r.equity.map(p => p.equity), borderColor: simColor, backgroundColor: (ctx) => areaGradient(ctx.chart, simColor, s.totalReturn >= 0 ? css('--buy-bg') : css('--sell-bg')), fill: 'start', tension: 0.2, borderWidth: 2, pointRadius: 0 },
       { label: 'Buy & hold: full initial capital', data: r.equity.map(p => p.benchmarkEquity), borderColor: sc(4), pointRadius: 0, borderDash: [5, 3] },
     ] }, options: baseChartOptions(),
   });
@@ -2758,12 +2790,36 @@ const chatDrawer = $('#assistantDrawer');
 const chatToggleBtn = $('#assistantToggle');
 const chatLog = $('#chatMessages');
 const chatHistory = [];
-const formatChatText = (text) => esc(text)
-  .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-  .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-  .split(/\n{2,}/)
-  .map((p) => `<p>${p.replace(/\n/g, '<br>')}</p>`)
-  .join('');
+function formatChatText(text) {
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  return String(text || '').trim().split(/\n{2,}/).map((block) => {
+    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.length && lines.every((l) => /^[-*]\s+/.test(l))) {
+      return `<ul class="chat-list">${lines.map((l) => `<li>${inline(l.replace(/^[-*]\s+/, ''))}</li>`).join('')}</ul>`;
+    }
+    const items = [];
+    let bullets = [];
+    const flush = () => {
+      if (!bullets.length) return;
+      items.push(`<ul class="chat-list">${bullets.map((b) => `<li>${inline(b)}</li>`).join('')}</ul>`);
+      bullets = [];
+    };
+    for (const l of lines) {
+      if (/^[-*]\s+/.test(l)) {
+        bullets.push(l.replace(/^[-*]\s+/, ''));
+      } else {
+        flush();
+        if (/^#{1,4}\s+/.test(l)) items.push(`<p class="chat-h">${inline(l.replace(/^#{1,4}\s+/, ''))}</p>`);
+        else items.push(`<p>${inline(l)}</p>`);
+      }
+    }
+    flush();
+    return items.join('');
+  }).join('');
+}
 
 function renderChat() {
   if (!chatLog) return;
@@ -2793,7 +2849,8 @@ function paintChatBadge(st) {
   const badge = $('#chatModeBadge');
   if (!badge || !st) return;
   const active = Boolean(st.llmConfigured || st.mode === 'llm');
-  badge.textContent = active ? (st.provider === 'nvidia' ? 'NVIDIA LLM' : 'LLM') : 'GROUNDED';
+  badge.textContent = active ? (st.provider === 'nvidia' ? 'NVIDIA NIM' : 'AI DESK') : 'GROUNDED';
+  badge.title = active && st.model ? `Connected: ${st.model}` : 'Deterministic grounded engine';
   badge.className = `pill ${active ? 'OK' : 'PENDING'}`;
 }
 
@@ -2836,9 +2893,12 @@ async function sendChatMessage(rawText) {
       actions: res.actions,
     };
   } catch (err) {
+    const hint = err.message === 'Not found'
+      ? ' (/api/assistant/chat returned 404 — restart `npm start` and hard-refresh the browser)'
+      : '';
     chatHistory[pendingIdx] = {
       role: 'assistant',
-      content: `Assistant error: ${err.message}`,
+      content: `Assistant error: ${err.message}${hint}`,
     };
   }
   renderChat();
@@ -2847,35 +2907,6 @@ async function sendChatMessage(rawText) {
 chatToggleBtn?.addEventListener('click', () => toggleAssistant());
 $('#chatCloseBtn')?.addEventListener('click', () => toggleAssistant(false));
 $('#chatClearBtn')?.addEventListener('click', () => { chatHistory.length = 0; renderChat(); });
-$('#chatConfigBtn')?.addEventListener('click', () => {
-  const p = $('#chatConfigPanel');
-  if (p) p.hidden = !p.hidden;
-});
-$('#chatProvider')?.addEventListener('change', (e) => {
-  const m = $('#chatModelInput');
-  if (!m) return;
-  m.value = e.target.value === 'nvidia' ? 'meta/llama-3.1-70b-instruct' : 'gpt-4o-mini';
-});
-$('#chatConfigPanel')?.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const apiKey = $('#chatKeyInput')?.value?.trim();
-  if (!apiKey) { toast('Paste an API key first', true); return; }
-  const provider = $('#chatProvider')?.value || 'nvidia';
-  const model = $('#chatModelInput')?.value?.trim();
-  busy(e.submitter, async () => {
-    const st = await api('/assistant/config', { method: 'POST', body: { apiKey, provider, model } });
-    if ($('#chatKeyInput')) $('#chatKeyInput').value = '';
-    $('#chatConfigPanel').hidden = true;
-    paintChatBadge(st);
-    toast(`Connected ${st.provider === 'nvidia' ? 'NVIDIA NIM' : 'LLM'} (${st.model})`);
-  });
-});
-$('#chatKeyClearBtn')?.addEventListener('click', (e) => busy(e.target, async () => {
-  const st = await api('/assistant/config', { method: 'POST', body: { apiKey: '' } });
-  if ($('#chatKeyInput')) $('#chatKeyInput').value = '';
-  paintChatBadge(st);
-  toast('API key cleared; using offline grounded mode');
-}));
 $('#chatForm')?.addEventListener('submit', (e) => {
   e.preventDefault();
   sendChatMessage($('#chatInput')?.value);
@@ -2930,12 +2961,14 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('hashchange', render);
 await loadInvestors();
 try {
-  const [ns, live] = await Promise.all([
+  const [ns, live, ast] = await Promise.all([
     api('/news/status').catch(() => ({ enabled: false })),
     api('/market/live?limit=6').catch(() => null),
+    api('/assistant/status').catch(() => null),
   ]);
   state.newsEnabled = Boolean(ns?.enabled);
   if (live) updateHeaderDesk(null, live);
+  if (ast) paintChatBadge(ast);
 } catch {
   state.newsEnabled = false;
 }

@@ -80,13 +80,14 @@ function extractTickers(message, activeTicker = null) {
 
 function detectIntents(message, tickers) {
   const m = message.toLowerCase();
-  const isHelp = /\b(help|how do|what can|guide|explain|order type|stop[- ]loss|basket|hedge|shortcut)\b/.test(m);
+  const wantPlatformHelp = /\b(shortcut|shortcuts|hotkey|hotkeys|what can you|how do i use|capabilities|order type|stop[- ]loss|basket|hedge)\b/.test(m);
   const wantPortfolio = /\b(portfolio|holdings|positions|my book|my cash|buying power|equity|pnl|p&l|profit|loss|orders|allocation|diversif)\b/.test(m);
   const wantNews = /\b(news|headline|headlines|sentiment|catalyst|catalysts|tone|moving|why)\b/.test(m);
   const wantMarket = /\b(market|regime|breadth|macro|mood|movers|sector|spy|s&p|overall)\b/.test(m);
   const wantBots = /\b(bot|bots|auto[- ]?trader|autotrader|algo|algos|leaderboard)\b/.test(m);
   const wantStrategy = /\b(strategy|strategies|backtest|advisor|recommend|rule|signal|best)\b/.test(m);
-  const wantStock = tickers.length > 0 && (/\b(price|quote|analy|rsi|sma|ema|macd|adx|atr|support|resistance|stop|risk|beta|chart|look|check|how|tell|about)\b/.test(m) || (!wantNews && !wantStrategy));
+  const wantStock = tickers.length > 0 && (/\b(price|quote|analy|rsi|sma|ema|macd|adx|atr|support|resistance|stop|risk|beta|chart|look|check|how|tell|about|help)\b/.test(m) || (!wantNews && !wantStrategy));
+  const isHelp = wantPlatformHelp || (/\b(help|guide|explain)\b/.test(m) && !tickers.length && !wantPortfolio && !wantNews && !wantMarket && !wantBots && !wantStrategy);
 
   // If query is very short or generic without specific keyword, inspect portfolio + market
   const fallbackOverview = !isHelp && !wantPortfolio && !wantNews && !wantMarket && !wantBots && !wantStrategy && !tickers.length;
@@ -203,35 +204,46 @@ export async function chatWithAssistant({
         compositeLabel: a.signals.composite.label,
         setup: a.signals.composite.setup,
         rsi14: a.indicators.rsi14,
+        sma50: a.indicators.sma50,
+        sma200: a.indicators.sma200,
         atrStop: a.levels.atrStop,
         support1: a.levels.support?.[0] ?? null,
         resistance1: a.levels.resistance?.[0] ?? null,
+        pctFromHigh52w: a.levels.pctFromHigh52w,
         vol252: a.risk.vol252,
+        maxDrawdown1y: a.risk.maxDrawdown1y,
         beta: a.relative.beta,
+        position: a.position || null,
       };
       chips.push(
         { label: ticker, value: fmtUsd(stockObj.price), tone: (stockObj.changePct ?? 0) >= 0 ? 'pos' : 'neg' },
         { label: `${ticker} Score`, value: `${a.signals.composite.score.toFixed(0)} (${a.signals.composite.label})`, tone: a.signals.composite.score >= 20 ? 'pos' : a.signals.composite.score <= -20 ? 'neg' : '' },
       );
-      let line = `**${ticker} (${a.companyName})**: Last ${fmtUsd(stockObj.price)} (${pctStr(stockObj.changePct, 2)}), ` +
-        `composite score ${a.signals.composite.score.toFixed(0)} (${a.signals.composite.label} · ${a.signals.composite.setup}), ` +
-        `RSI(14) ${a.indicators.rsi14?.toFixed(1) ?? '—'}, ATR stop ${fmtUsd(a.levels.atrStop)}`;
-      if (stockObj.support1 || stockObj.resistance1) {
-        line += `, levels ${fmtUsd(stockObj.support1)} / ${fmtUsd(stockObj.resistance1)}`;
+      const trend = a.indicators.sma50 && stockObj.price != null
+        ? (stockObj.price >= a.indicators.sma50 ? 'above SMA50' : 'below SMA50')
+        : null;
+      const lines = [
+        `**${ticker} — ${a.companyName}**`,
+        `- **Price & Setup**: ${fmtUsd(stockObj.price)} (${pctStr(stockObj.changePct, 2)})${trend ? ` · ${trend}` : ''} · Score ${a.signals.composite.score.toFixed(0)} (${a.signals.composite.label} · ${a.signals.composite.setup})`,
+        `- **Technicals & Risk**: RSI(14) ${a.indicators.rsi14?.toFixed(1) ?? '—'} · ATR stop ${fmtUsd(a.levels.atrStop)}` +
+          (stockObj.support1 || stockObj.resistance1 ? ` · S/R ${fmtUsd(stockObj.support1)} / ${fmtUsd(stockObj.resistance1)}` : '') +
+          ` · Vol ${pctStr(a.risk.vol252)} · Beta ${a.relative.beta?.toFixed(2) ?? '—'}`,
+      ];
+      if (a.position?.shares) {
+        lines.push(`- **Desk Position**: ${a.position.shares} sh (${fmtUsd(a.position.marketValue)}, unrealized ${fmtUsd(a.position.unrealizedPnl)})`);
       }
-      line += '.';
 
-      if (intents.wantStrategy) {
+      if (intents.wantStrategy || tickers.length === 1) {
         try {
           const rec = await recommend(ticker, 1, 'MEDIUM');
           if (rec.best) {
             stockObj.bestStrategy = rec.best.name;
             stockObj.strategySignal = rec.currentSignal;
-            line += ` Top 1y strategy: ${rec.best.name} (${rec.best.frequency}, median ${pctStr(rec.best.summary.medianReturn)}, signal now: ${rec.currentSignal}).`;
+            lines.push(`- **1y Strategy Signal**: ${rec.best.name} (${rec.best.frequency}, median ${pctStr(rec.best.summary.medianReturn)}, current: ${rec.currentSignal})`);
           }
         } catch { /* ignore short history */ }
       }
-      sections.push(line);
+      sections.push(lines.join('\n'));
       actions.push({ label: `${ticker} Terminal`, view: 'research', ticker });
       actions.push({ label: `Trade ${ticker}`, view: 'trade', ticker });
     } catch {

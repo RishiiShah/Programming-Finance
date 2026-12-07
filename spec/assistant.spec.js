@@ -50,6 +50,10 @@ describe('Desk Assistant Chatbot', () => {
     });
     expect(contextual.tickers).toEqual(['AAPL']);
     expect(contextual.reply).toContain('AAPL');
+
+    const stockHelp = await chatWithAssistant({ message: 'help me with AAPL' });
+    expect(stockHelp.tickers).toEqual(['AAPL']);
+    expect(stockHelp.reply).not.toContain('Desk Capabilities');
   });
 
   it('summarizes portfolio holdings, market regime, and auto-traders without mutating orders', async () => {

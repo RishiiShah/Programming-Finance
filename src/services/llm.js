@@ -3,7 +3,7 @@
 import { BANNED_PHRASES } from './verify.js';
 
 export const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
-export const NVIDIA_DEFAULT_MODEL = 'meta/llama-3.1-70b-instruct';
+export const NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 export const OPENAI_BASE_URL = 'https://api.openai.com/v1';
 export const OPENAI_DEFAULT_MODEL = 'gpt-4o-mini';
 
@@ -66,8 +66,12 @@ Rules:
 Return only JSON with this shape:
 {"headline":"...","summary":"...","insights":[{"factIds":["id"],"text":"..."}],"risks":[{"factIds":["id"],"text":"..."}],"dataCaveats":["..."]}`;
 
+function stripThinking(content) {
+  return String(content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
 function parseContent(content) {
-  const raw = String(content || '').trim();
+  const raw = stripThinking(content);
   const cleaned = raw.startsWith('```') ? raw.replace(/^```(?:json)?\s*/i, '').replace(/```$/, '').trim() : raw;
   try {
     return JSON.parse(cleaned);
@@ -80,15 +84,24 @@ function parseContent(content) {
 }
 
 async function callChatCompletion(body) {
-  return fetch(`${llmConfig.baseUrl}/chat/completions`, {
+  const payload = llmProvider() === 'nvidia' && !body.chat_template_kwargs
+    ? { ...body, chat_template_kwargs: { enable_thinking: false } }
+    : body;
+  const doFetch = (b) => fetch(`${llmConfig.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${llmConfig.apiKey}`,
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify(b),
     signal: AbortSignal.timeout(llmConfig.timeoutMs),
   });
+  let res = await doFetch(payload);
+  if ((res.status === 400 || res.status === 422) && payload.chat_template_kwargs && !body.response_format) {
+    const { chat_template_kwargs, ...rest } = payload;
+    res = await doFetch(rest);
+  }
+  return res;
 }
 
 export async function generateBriefJson(facts, context = {}) {
@@ -128,9 +141,11 @@ export async function generateBriefJson(facts, context = {}) {
   return { candidate: parseContent(content), model: llmConfig.model };
 }
 
-const CHAT_SYSTEM_PROMPT = `You are Paper Trader Desk Assistant, a concise financial trading desk assistant.
-Use ONLY the computed facts provided in the JSON context packet. Never invent prices, percentages, or statistics.
-Do not give personalized financial advice or guaranteed predictions. Keep responses structured and concise.`;
+const CHAT_SYSTEM_PROMPT = `You are Paper Trader Desk Assistant, a sharp institutional equity trading desk analyst.
+Answer the user's question directly, structured cleanly with bold section headers and concise bullet points (- ).
+Use ONLY the computed facts provided in Context. Never invent prices, percentages, statistics, or news items.
+Highlight what matters: price/change, trend regime (vs SMA50/SMA200), composite setup, momentum (RSI), key levels (ATR stop, support/resistance), 1y volatility/drawdown, strategy signal, and portfolio exposure if present.
+Never give buy/sell advice or guaranteed targets. End stock/strategy notes with one short informational disclaimer line.`;
 
 export async function generateChatReply(userMessage, contextPacket, history = []) {
   if (!llmConfigured()) throw new Error('LLM not configured');
@@ -141,6 +156,7 @@ export async function generateChatReply(userMessage, contextPacket, history = []
   const res = await callChatCompletion({
     model: llmConfig.model,
     temperature: 0.2,
+    max_tokens: 450,
     messages: [
       { role: 'system', content: `${CHAT_SYSTEM_PROMPT}\nContext:\n${JSON.stringify(contextPacket)}` },
       ...recent,
@@ -149,7 +165,7 @@ export async function generateChatReply(userMessage, contextPacket, history = []
   });
   if (!res.ok) throw new Error(`LLM HTTP ${res.status}`);
   const json = await res.json();
-  const content = String(json?.choices?.[0]?.message?.content || '').trim();
+  const content = stripThinking(json?.choices?.[0]?.message?.content);
   if (!content) throw new Error('LLM returned no content');
   return { reply: content, model: llmConfig.model };
 }

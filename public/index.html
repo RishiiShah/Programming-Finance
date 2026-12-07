@@ -46,7 +46,6 @@
         <div id="headerEquity" class="header-equity" hidden></div>
         <label><span>Acct</span> <select id="investorSelect" aria-label="Investor"></select></label>
         <label><span>Book</span> <select id="portfolioSelect" aria-label="Portfolio"></select></label>
-        <button class="icon-btn" id="assistantToggle" type="button" title="Desk Assistant (c)" aria-label="Toggle Desk Assistant">AI</button>
         <button class="icon-btn" id="shortcutsBtn" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
         <button class="theme-toggle icon-btn" id="themeToggle" type="button" aria-label="Switch between light and dark"></button>
       </div>
@@ -83,6 +82,11 @@
 
   <main id="main" tabindex="-1"></main>
 
+  <footer class="desk-footer" aria-label="Terminal status">
+    <span>PAPER TRADER DESK · SIMULATED EXECUTION &amp; QUANT ENGINE</span>
+    <span class="muted">Shortcuts: <kbd>/</kbd> Search · <kbd>c</kbd> Assistant · <kbd>?</kbd> Help</span>
+  </footer>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <div id="shortcutModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="shortcutTitle">
     <div class="modal-card">
@@ -107,29 +111,18 @@
       </div>
     </div>
   </div>
+  <button class="chat-fab" id="assistantToggle" type="button" title="Desk Assistant (c)" aria-label="Toggle Desk Assistant">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+    <span>Assistant</span>
+  </button>
   <aside id="assistantDrawer" class="chat-drawer" hidden aria-label="Desk Assistant">
     <div class="panel-head">
       <span class="panel-title">Desk Assistant <span class="pill" id="chatModeBadge">GROUNDED</span></span>
       <div class="panel-tools">
-        <button type="button" class="xs ghost" id="chatConfigBtn" title="Configure NVIDIA / LLM API key">Key</button>
         <button type="button" class="xs ghost" id="chatClearBtn">Clear</button>
         <button type="button" class="xs ghost" id="chatCloseBtn" aria-label="Close assistant">✕</button>
       </div>
     </div>
-    <form class="chat-config" id="chatConfigPanel" hidden>
-      <div class="chat-config-row">
-        <select id="chatProvider" aria-label="LLM provider">
-          <option value="nvidia" selected>NVIDIA NIM</option>
-          <option value="openai">OpenAI</option>
-        </select>
-        <input id="chatModelInput" type="text" value="meta/llama-3.1-70b-instruct" placeholder="Model ID" aria-label="Model ID" />
-      </div>
-      <div class="chat-config-row">
-        <input id="chatKeyInput" type="password" placeholder="Paste nvapi-... or API key (server memory only)" autocomplete="off" aria-label="API Key" />
-        <button type="submit" class="small">Connect</button>
-        <button type="button" class="small ghost" id="chatKeyClearBtn">Clear</button>
-      </div>
-    </form>
     <div class="chat-prompts" id="chatQuickPrompts">
       <button type="button" class="xs ghost" data-prompt="Summarize my portfolio risk and holdings">Portfolio</button>
       <button type="button" class="xs ghost" data-prompt="What is the current market regime?">Market</button>
